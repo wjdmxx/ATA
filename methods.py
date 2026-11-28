@@ -502,6 +502,20 @@ class LambdaW0First6(LambdaW0, _LambdaObjective):
         self.initial_optimizer = deepcopy(self.optimizer.state_dict())
 
 
+class LambdaW0Last6(LambdaW0, _LambdaObjective):
+    """Keep Lambda's theta scope, restricting W0 adaptation to the last 6 blocks."""
+    def __init__(self, model, config):
+        super().__init__(model, config)
+        for block in model.blocks[:-6]:
+            for key in ("w1", "w2", "w3"):
+                getattr(block.attn, key).requires_grad_(False)
+        group = self.optimizer.param_groups[1]
+        group["params"] = [parameter for parameter in group["params"] if parameter.requires_grad]
+        self.parameter_names = [name for name, parameter in model.named_parameters()
+                                if parameter.requires_grad]
+        self.initial_optimizer = deepcopy(self.optimizer.state_dict())
+
+
 class LambdaTent(_LambdaObjective):
     """Tent's entropy objective, updating only Lambda theta."""
     loss = Tent.loss
@@ -519,10 +533,73 @@ class LambdaDeYO(_LambdaObjective):
     step = DeYO.step
 
 
+
+class W0(InfoMax):
+    """InfoMax on the original TTT fast-weight initializers (w1/w2/w3) only."""
+    def _select_layers(self, model, config):
+        layers = config["layers"]
+        if layers == "all":
+            layers = list(range(len(model.blocks)))
+        if (not isinstance(layers, list) or not layers
+                or any(type(i) is not int or not 0 <= i < len(model.blocks) for i in layers)
+                or len(set(layers)) != len(layers)):
+            raise ValueError("method.layers must be 'all' or distinct zero-based block indices")
+        return layers
+
+    def __init__(self, model, config):
+        layers = self._select_layers(model, config)
+        branches = config["branches"]
+        if not all(type(value) is bool for value in branches.values()) or not any(branches.values()):
+            raise ValueError("Enable at least one branch with true/false")
+
+        Source.__init__(self, model, config)
+        parameters = []
+        for i in layers:
+            attn = model.blocks[i].attn
+            weights = []
+            if branches["swiglu"]:
+                weights.extend([("w1", attn.w1), ("w2", attn.w2)])
+            if branches["conv"]:
+                weights.append(("w3", attn.w3))
+            for key, parameter in weights:
+                parameter.requires_grad_(True)
+                parameters.append(parameter)
+                self.parameter_names.append(f"blocks.{i}.attn.{key}")
+        if not parameters:
+            raise ValueError("No W0 parameters selected for adaptation")
+
+        self.optimizer = build_optimizer(parameters, config["optimizer"])
+        self.initial_optimizer = deepcopy(self.optimizer.state_dict())
+
+    def state_dict(self):
+        state = super().state_dict()
+        state["w0_options"] = {key: deepcopy(self.config[key]) for key in ("branches", "layers")}
+        return state
+
+    def load_state_dict(self, state):
+        options = {key: self.config[key] for key in ("branches", "layers")}
+        if state["w0_options"] != options:
+            raise ValueError("Resume W0 settings differ from the saved experiment")
+        super().load_state_dict(state)
+
+
+class W0First6(W0):
+    """Restrict W0-only adaptation to blocks 0..5."""
+    def _select_layers(self, model, config):
+        return [i for i in super()._select_layers(model, config) if i < 6]
+
+
+class W0Last6(W0):
+    """Restrict W0-only adaptation to the last 6 blocks."""
+    def _select_layers(self, model, config):
+        return [i for i in super()._select_layers(model, config) if i >= len(model.blocks) - 6]
+
+
 METHODS = {"source": Source, "tent": Tent, "infomax": InfoMax, "lambda": Lambda,
            "lambda_w0": LambdaW0, "eata": EATA, "sar": SAR, "deyo": DeYO}
 METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO)
-METHODS.update(lambda_w0_first6=LambdaW0First6)
+METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
+METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
 METHODS.update(tent_no_norm1=TentNoNorm1, tent_no_norm2=TentNoNorm2)
 
 

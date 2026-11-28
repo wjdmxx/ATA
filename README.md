@@ -319,6 +319,34 @@ python run.py --config configs/val_50k.yaml configs/lambda_w0_first6.yaml \
   method.optimizer.lr=0.03 method.w0_lr=0.001 --dry-run
 ```
 
+### LambdaW0Last6：只更新后六层 W0
+
+新增 `configs/lambda_w0_last6.yaml`，方法名为 `lambda_w0_last6`。与 `lambda_w0_first6` 对称：继承原 `lambda_w0` 的 InfoMax 目标、优化器和状态重置，仅将 W0（SwiGLU 的 w1/w2、卷积的 w3）更新限制在后六层 blocks.6～11；`method.layers` 继续控制 θ 的范围，默认全部 12 层。其余原始参数及全部 LN 冻结。分支开关照常同时控制该路的 θ 和 W0。
+
+新配置的 `method.w0_lr=0.001`，θ 学习率仍由 `method.optimizer.lr` 独立指定。每次任务重置恢复全部 θ=0、预训练 W0 和两组动量；checkpoint 额外校验 Lambda 设置。
+
+```bash
+python run.py --config configs/val_50k.yaml configs/lambda_w0_last6.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  method.optimizer.lr=0.1 method.w0_lr=0.001 --dry-run
+```
+
+## W0：仅适应快权重初值（不含 Lambda）
+
+新增 `w0`、`w0_first6`、`w0_last6` 三个方法及对应配置 `configs/w0.yaml`、`configs/w0_first6.yaml`、`configs/w0_last6.yaml`。外层目标仍为 InfoMax，保持原始 TTT 内层计算（不引入 θ / `LambdaTTT`），仅更新选中 block 与分支的快权重初值（SwiGLU 的 `w1/w2`、卷积的 `w3`），其余原始权重与全部 LN 冻结：
+
+- `w0`：按 `method.layers` 选择范围，默认全部 12 层（blocks.0～11）。
+- `w0_first6`：仅更新前六层 blocks.0～5 的 W0。
+- `w0_last6`：仅更新后六层 blocks.6～11 的 W0。
+
+三者直接使用 `method.optimizer.lr` 控制 W0 学习率（配置起点 `0.001`），可直接复用 `sweep.py` 搜索学习率；任务重置恢复预训练 W0 与优化器动量，checkpoint 状态校验 `branches`/`layers` 设置。
+
+```bash
+python run.py --config configs/val_50k.yaml configs/w0_first6.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  method.optimizer.lr=0.001 --dry-run
+```
+
 ## EATA、SAR、DeYO
 
 三个方法按作者官方代码移植，固定提交、文件哈希、接口调整和许可证见 [THIRD_PARTY.md](THIRD_PARTY.md)。生产代码只保留必要的更新和依赖，官方 checkout 独立存放。

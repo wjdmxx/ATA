@@ -1,0 +1,12 @@
+method:
+  name: w0_last6
+  parameters: w0                 # Fast-weight initializers (w1/w2/w3) in blocks 6..11 only
+  branches:
+    swiglu: true
+    conv: true
+  layers: all
+  diversity_weight: 1.0
+  optimizer:
+    lr: 0.001
+run:
+  name: w0_last6_tiny
