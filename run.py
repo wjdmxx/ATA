@@ -271,7 +271,7 @@ def run(config, resume=None):
 
     started = time.perf_counter()
     try:
-        if config["method"]["name"] == "eata":
+        if config["method"]["name"] in ("eata", "lambda_eata"):
             fisher_started = time.perf_counter()
             fisher_loader, fisher_manifest = build_fisher_loader(data_config, config["method"]["eata"], seed)
             write_json(directory / "fisher_samples.json", fisher_manifest)

@@ -21,6 +21,7 @@
 - Tent 的 LN 位置消融：`tent_no_norm1` 冻结全部 block 的 TTT 前 LN（`norm1`），更新 `norm2` 和最终 `norm`；`tent_no_norm2` 冻结 MLP 前 LN（`norm2`），更新 `norm1` 和最终 `norm`。两者只支持 `method.parameters=norm`，ViTTT-S 各更新 9,984 个标量，复用原 Tent 熵目标、重置和 checkpoint 流程；原 Tent 不变。配置继承 base 学习率，未单独调优，尚未启动消融实验。
 - Lambda 外层同样使用 InfoMax，始终只更新 θ，全部原始参数和 LN 冻结。
 - 新增 `lambda_tent` / `lambda_deyo`：分别复用 Tent 的熵目标、DeYO 的完整筛选/扰动/加权更新流程，只优化 Lambda θ。原有方法和配置保持不变；新方法沿用 Lambda 的层/分支选择，默认全部层、两路开启，不使用 DeYO 的 LN 排除层设置。重置恢复 θ=0 并清空动量；两者支持 checkpoint，额外在方法状态中校验 Lambda 设置，不改旧恢复逻辑。学习率沿用 base 起点，需单独调优。
+- 新增 `lambda_eata`：复用 EATA 的熵/余弦相似度筛选、加权熵与 2000 张 clean 图伪标签 Fisher 正则及更新流程，只优化 Lambda θ（冻结全部原参数和 LN），沿用 Lambda 的 `lambda_max`/`branches`/`layers`（默认全部层、两路开启）。`run.py` 按与 `eata` 相同流程估计 Fisher（即使 `fisher_alpha=0` 也保持一致），重置恢复 θ=0、清空动量和历史概率 EMA 并保留内存中的 Fisher；checkpoint 暂同 EATA 后置（默认 `run.save_weights=none`）。学习率与 `fisher_alpha` 沿用 base 起点，需单独调优。
 - Lambda 内层 loss 为 `scale/N * sum(-v_hat*v + 0.5*lambda*v_hat²)`；导数为 `(lambda*v_hat-v)/N*scale`，保持原始梯度归一化和内层步长 1。
 - `lambda = lambda_max * tanh(theta)`，θ 初始为 0，`lambda_max` 默认 1。θ=0 时输出与 Source 完全一致。
 - `method.branches.swiglu/conv` 独立控制在哪一路加入 Lambda，默认均开启；关闭后该路仍执行原始 TTT。

@@ -533,6 +533,23 @@ class LambdaDeYO(_LambdaObjective):
     step = DeYO.step
 
 
+class LambdaEATA(Lambda):
+    """EATA's unchanged filtering, Fisher estimation and update, optimizing only Lambda theta."""
+    def __init__(self, model, config):
+        super().__init__(model, config)
+        self.options = config["eata"]
+        self.e_margin = self.options["e_margin"] * math.log(model.num_classes)
+        self.current_model_probs = None
+        self.fishers = None
+
+    estimate_fisher = EATA.estimate_fisher
+    step = EATA.step
+    state_dict = EATA.state_dict
+
+    def reset(self):
+        super().reset()
+        self.current_model_probs = None
+
 
 class W0(InfoMax):
     """InfoMax on the original TTT fast-weight initializers (w1/w2/w3) only."""
@@ -597,7 +614,7 @@ class W0Last6(W0):
 
 METHODS = {"source": Source, "tent": Tent, "infomax": InfoMax, "lambda": Lambda,
            "lambda_w0": LambdaW0, "eata": EATA, "sar": SAR, "deyo": DeYO}
-METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO)
+METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=LambdaEATA)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
 METHODS.update(tent_no_norm1=TentNoNorm1, tent_no_norm2=TentNoNorm2)
