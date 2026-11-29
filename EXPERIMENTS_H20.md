@@ -28,7 +28,10 @@
 | 2026-11-28 | ViTTT-S | `lambda_w0_last6` | 0,1,2 | `lr=0.1, w0_lr=1e-3` | 55.15 | done | `lambda_w0_last6_test_50k_seeds012_5gpu_20261128-210701` |
 | 2026-11-28 | ViTTT-B | `lambda_w0_last6` | 0,1,2 | `lr=1.0, w0_lr=1e-3` | 61.59 | done | `lambda_w0_last6_test_50k_seeds012_5gpu_20261128-210701` |
 | 2026-11-29 | ViTTT-S | `lambda_eata` | 0,1,2 | `lr=0.03, alpha=1.0` | 57.08 | done | `overnight_lambda_eata_and_w0_3gpu_20261129-034937/runs/stage1_vittt_s_lambda_eata_test50k` |
-| 2026-11-29 | ViTTT-S/B | `w0`, `w0_first6` | 0,1,2 | S:`lr=1e-3`, B:`lr=3e-3` | — | running | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
+| 2026-11-29 | ViTTT-S | `w0` | 0,1,2 | `lr=1e-3` | 58.20 | done | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
+| 2026-11-29 | ViTTT-S | `w0_first6` | 0,1,2 | `lr=1e-3` | 58.47 | done | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
+| 2026-11-29 | ViTTT-B | `w0` | 0,1,2 | `lr=3e-3` | 62.46 | done | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
+| 2026-11-29 | ViTTT-B | `w0_first6` | 0,1,2 | `lr=3e-3` | 61.04 | done | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
 
 ---
 
