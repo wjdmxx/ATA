@@ -8,9 +8,9 @@
 
 - `run.py`：实验入口，组织评测、重置、记录和 checkpoint。
 - `data.py`：ImageNet / ImageNet-C、固定图片清单、预处理。
-- `methods.py`：Source、Tent、InfoMax、Lambda、LambdaW0、EATA、SAR、DeYO；`sam.py` 为 SAR 官方两步优化器。
+- `methods.py`：Source、Tent、InfoMax、Lambda、Eta、LambdaW0、EATA、SAR、DeYO；`sam.py` 为 SAR 官方两步优化器。
 - `models/vittt.py`、`models/ttt_block.py`：官方原文件，SHA256 记录在 `models/UPSTREAM.json`。保持原始架构和计算规则。
-- `models/lambda_ttt.py`：Lambda 专用内层导数，复用源模型权重并继承原始 forward。
+- `models/lambda_ttt.py`、`models/eta_ttt.py`：Lambda 内层导数与 Eta 软归一化后步长缩放模块，复用源模型权重并继承原始 forward。
 - `utils.py`：配置、两台机器的路径回退、随机数、运行目录、代码快照、状态保存。
 - `configs/`：数据和方法 YAML；`summarize.py` 汇总实验。
 
@@ -26,6 +26,7 @@
 - `lambda = lambda_max * tanh(theta)`，θ 初始为 0，`lambda_max` 默认 1。θ=0 时输出与 Source 完全一致。
 - `method.branches.swiglu/conv` 独立控制在哪一路加入 Lambda，默认均开启；关闭后该路仍执行原始 TTT。
 - `method.layers: all` 按实际模型层数选择，也可指定从 0 开始的 block 编号。SwiGLU 每头每输出通道独立 θ，卷积每通道独立 θ；ViTTT-S 默认共 5,376 个可训练标量。
+- `eta`（`configs/eta.yaml`、`models/eta_ttt.py`）：同参数量内层步长消融。外层同样使用 InfoMax，保持原始 TTT 内层 loss 与软归一化不变，仅在软归一化后逐通道缩放更新量：`eta = 1 + eta_max * tanh(theta)`（`eta_max` 默认 1.0，范围 `(0, 2)`，θ 初始为 0 时 `eta=1` 与 Source 完全一致）。SwiGLU 的 `w1`/`w2` 共享每头每输出通道 `eta_swiglu`，卷积每通道独立 `eta_conv`；ViTTT-S/B 可训练标量数与 Lambda 完全一致（5,376 / 9,984）。支持 `branches`/`layers`、任务重置和 checkpoint（校验 Eta 设置）。
 - `lambda_w0` 在同一 InfoMax 目标下更新 θ 与选中层/分支的快权重初值：SwiGLU 的 w1/w2、卷积的 w3。`method.optimizer.lr` 控制 θ，`method.w0_lr` 独立控制 W0；其余参数冻结。任务重置恢复 θ=0、预训练 W0 和两组动量。
 - `lambda_w0_first6` 继承原 `lambda_w0`，只将 W0 适应限制到 blocks.0～5，θ 仍由 `method.layers` 选择、默认全部层。两路默认开启；W0 学习率配置起点为 0.001。原 `lambda_w0`、其他已有方法和配置保持原样；新方法复用原 InfoMax、重置与更新流程，并在 checkpoint 方法状态中校验 Lambda 设置。
 - `lambda_w0_last6` 与 `lambda_w0_first6` 对称，只将 W0 适应限制到后六层 blocks.6～11，θ 仍由 `method.layers` 选择、默认全部层。两路默认开启，W0 学习率配置起点为 0.001；同样复用原 InfoMax、重置、更新与 checkpoint Lambda 设置校验流程。
@@ -63,7 +64,7 @@ OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 python -B -m unittest discover -s tests -v
 
 `configs/sweep_baselines_val_50k.yaml` 是 EATA / SAR / DeYO 的首轮学习率搜索：S/B、extra 4 域每域 50K、severity 5、batch 64、seed 0，学习率 [1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 3e-3]，共 36 次。其他方法超参数保持官方默认，SAR 使用 SAM+SGD；EATA 的 Fisher 默认 clean 2000 张。沿用同一个 sweep.py 排队，配置只描述实验网格，不保存机器当前的卡号或占用状态。
 
-每次实验写入 `outputs/<时间_名字_唯一标识>/`：最终配置、环境和参数信息、样本清单、代码快照、逐 batch 指标、逐域结果、汇总和日志。`run.save_weights: none` 为默认值，不保存 checkpoint；显式开启后保存模型、θ、优化器和恢复状态。
+每次实验写入 `outputs/<时间_名字_唯一标识>/`：最终配置、环境和参数信息、样本清单、代码快照、逐 batch 指标、逐域结果、汇总和日志。对于 `eta` 及全部 `lambda*` 方法，每个任务结束后（重置前）额外写出 `learned_params.json`（整体/分分支/分层分布统计）与 `learned_params.npz`（逐任务、逐层/分支的有效 `eta`/`lambda` 原始浮点数组，不调用 `torch.save`）。`run.save_weights: none` 为默认值，不保存 checkpoint；显式开启后保存模型、θ、优化器和恢复状态。
 
 实验结束后，终端、`run.log` 和 `top1.txt` 输出空格分隔、两位小数的 Top-1 数字行：各 corruption 后接均值；clean 只有一个数字。`python summarize.py` 汇总到 `outputs/comparison.csv`。
 

@@ -82,6 +82,81 @@ def report_top1(directory, summary):
     return line
 
 
+def _distribution_stats(values, init_value):
+    flat = np.asarray(values, dtype=np.float64).reshape(-1)
+    q05, q25, median, q75, q95 = np.quantile(flat, [0.05, 0.25, 0.5, 0.75, 0.95])
+    return {
+        "count": int(flat.size),
+        "mean": float(flat.mean()),
+        "std": float(flat.std()),
+        "min": float(flat.min()),
+        "q05": float(q05),
+        "q25": float(q25),
+        "median": float(median),
+        "q75": float(q75),
+        "q95": float(q95),
+        "max": float(flat.max()),
+        "frac_above_init": float(np.mean(flat > init_value)),
+        "frac_below_init": float(np.mean(flat < init_value)),
+    }
+
+
+def record_learned_params(directory, method, task, param_report, param_arrays):
+    snapshot = method.learned_inner_params()
+    if snapshot is None or not snapshot["arrays"]:
+        return
+
+    domain, severity = task
+    task_key = domain if severity is None else f"{domain}_s{severity}"
+    init_value = snapshot["init_value"]
+
+    all_values = []
+    by_branch = {}
+    by_layer = {}
+    for key, array in snapshot["arrays"].items():
+        param_arrays[f"{task_key}/{key}"] = array
+        flat = array.reshape(-1)
+        all_values.append(flat)
+        branch = key.rsplit(".", 1)[-1]
+        by_branch.setdefault(branch, []).append(flat)
+        layer = ".".join(key.split(".")[:2]) if key.startswith("blocks.") else key.rsplit(".", 1)[0]
+        by_layer.setdefault(layer, {}).setdefault(branch, []).append(flat)
+
+    layer_stats = {}
+    for layer, branches in by_layer.items():
+        layer_all = np.concatenate([v for vals in branches.values() for v in vals])
+        layer_stats[layer] = {
+            "overall": _distribution_stats(layer_all, init_value),
+            **{b: _distribution_stats(np.concatenate(vals), init_value) for b, vals in branches.items()},
+        }
+
+    if not param_report:
+        param_report.update(
+            kind=snapshot["kind"],
+            formula=snapshot["formula"],
+            bound=snapshot["bound"],
+            init_value=init_value,
+            tasks=[],
+        )
+    param_report["tasks"].append({
+        "domain": domain,
+        "severity": severity,
+        "task_key": task_key,
+        "overall": _distribution_stats(np.concatenate(all_values), init_value),
+        "by_branch": {b: _distribution_stats(np.concatenate(vals), init_value) for b, vals in by_branch.items()},
+        "by_layer": layer_stats,
+    })
+
+    write_json(directory / "learned_params.json", param_report)
+    npz_path = directory / "learned_params.npz"
+    temporary = npz_path.with_name(npz_path.stem + ".tmp.npz")
+    try:
+        np.savez_compressed(temporary, **param_arrays)
+        temporary.replace(npz_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def restore_checkpoint(path, method, config, manifest_hash, source_hash, device):
     state = torch.load(path, map_location="cpu", weights_only=False)
     if resume_config(config) != resume_config(state["config"]):
@@ -284,6 +359,7 @@ def run(config, resume=None):
                         metadata["fisher"]["samples"], metadata["fisher"]["batches"], metadata["fisher"]["seconds"])
 
         transform = build_transform(data_config)
+        param_report, param_arrays = {}, {}
         for index in range(first_task, len(tasks)):
             task = tasks[index]
             if should_reset(config["protocol"]["reset"], index, tasks):
@@ -309,6 +385,7 @@ def run(config, resume=None):
             write_results(directory, rows)
             summary.update(summarize(rows))
             write_json(directory / "summary.json", summary)
+            record_learned_params(directory, method, task, param_report, param_arrays)
             logger.info(
                 "Completed %s/%s: top1=%.3f top5=%.3f images=%d",
                 *task, row["top1"], row["top5"], row["samples"],

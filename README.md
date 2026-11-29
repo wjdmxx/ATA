@@ -262,6 +262,20 @@ python run.py --config configs/test_50k.yaml configs/lambda.yaml \
 
 继续添加方法时，在 `methods.py` 实现 `step(images)`，返回 `(logits, metrics)`，并实现 `reset/state_dict/load_state_dict`，加入 `METHODS`，再提供一个 YAML 配置即可。可以继承现有方法复用目标函数、更新、保存和重置。
 
+## Eta：软归一化后的逐通道步长缩放（同参数量消融）
+
+`configs/eta.yaml` 的方法名为 `eta`（实现见 `models/eta_ttt.py`）。外层同样使用 InfoMax，冻结全部原始参数和 LN，保持原始 TTT 内层 loss 与软归一化不变，仅在软归一化之后对更新量 $\Delta W_j$ 做逐通道步长缩放：
+
+- 参数化：`eta = 1 + eta_max * tanh(theta)`，默认 `eta_max: 1.0`（范围 `(0, 2)`），θ 初始为 0 时 `eta = 1` 与 Source 完全一致。
+- SwiGLU 分支每头每输出通道共享一个 `eta_swiglu` 同时缩放 `w1`/`w2` 的归一化更新；3×3 DWC 卷积分支每通道独立一个 `eta_conv`。可训练参数量与 `lambda` 完全一致（ViTTT-S 5,376、ViTTT-B 9,984）。
+- 支持 `method.branches`、`method.layers`、任务重置和 checkpoint（并在方法状态中校验 Eta 设置）。
+
+```bash
+python run.py --config configs/val_50k.yaml configs/eta.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  method.optimizer.lr=0.01 run.name=eta_small --dry-run
+```
+
 ## LambdaTent / LambdaDeYO / LambdaEATA：更换外层适应策略
 
 新增方法名为 `lambda_tent`、`lambda_deyo` 和 `lambda_eata`，配置分别为 `configs/lambda_tent.yaml`、`configs/lambda_deyo.yaml`、`configs/lambda_eata.yaml`。原有 `lambda` 继续使用 InfoMax，其他已有方法、配置和模型实现保持原样。
@@ -395,6 +409,8 @@ outputs/<时间_名字_唯一标识>/
   results.csv              # 逐域/逐 severity 结果
   summary.json             # 均值、错误率、top5、显存和完成状态
   top1.txt                 # 空格分隔的 Top-1 数字行，每个两位小数
+  learned_params.json      # 仅 eta / lambda* 方法：每任务结束时的整体/分分支/分层分布统计
+  learned_params.npz       # 仅 eta / lambda* 方法：每任务结束时的有效 eta / lambda 原始数组
   checkpoints/             # 仅显式开启权重保存时才会创建
     last.pt                # run.save_weights=last 或 task 时保存
     <domain>_s<level>.pt    # run.save_weights=task 时额外保留；干净数据为 clean.pt

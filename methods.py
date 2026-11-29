@@ -11,8 +11,24 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from models.eta_ttt import EtaTTT
 from models.lambda_ttt import LambdaTTT
 from sam import SAM
+
+
+@torch.no_grad()
+def _collect_inner_params(model, module_cls, transform):
+    arrays = {}
+    for name, module in model.named_modules():
+        if not isinstance(module, module_cls):
+            continue
+        if module.theta_swiglu is not None:
+            values = transform(module.theta_swiglu).detach().cpu().float().squeeze(0).squeeze(1)
+            arrays[f"{name}.swiglu"] = values.numpy()
+        if module.theta_conv is not None:
+            values = transform(module.theta_conv).detach().cpu().float().reshape(-1)
+            arrays[f"{name}.conv"] = values.numpy()
+    return arrays
 
 
 def build_optimizer(parameters, config):
@@ -69,6 +85,9 @@ class Source:
             self.optimizer.load_state_dict(state["optimizer"])
 
         self.updates = state["updates"]
+
+    def learned_inner_params(self):
+        return None
 
 
 class Tent(Source):
@@ -182,6 +201,71 @@ class Lambda(InfoMax):
 
         self.optimizer = build_optimizer(parameters, config["optimizer"])
         self.initial_optimizer = deepcopy(self.optimizer.state_dict())
+
+    def learned_inner_params(self):
+        bound = float(self.config["lambda_max"])
+        return {
+            "kind": "lambda",
+            "formula": "lambda_max * tanh(theta)",
+            "bound": bound,
+            "init_value": 0.0,
+            "arrays": _collect_inner_params(self.model, LambdaTTT, lambda t: bound * t.tanh()),
+        }
+
+
+class Eta(InfoMax):
+    """InfoMax on per-channel inner step-size scaling after soft normalization."""
+    def __init__(self, model, config):
+        layers = config["layers"]
+        if layers == "all":
+            layers = list(range(len(model.blocks)))
+        if (not isinstance(layers, list) or not layers
+                or any(type(i) is not int or not 0 <= i < len(model.blocks) for i in layers)
+                or len(set(layers)) != len(layers)):
+            raise ValueError("method.layers must be 'all' or distinct zero-based block indices")
+
+        branches = config["branches"]
+        if not all(type(value) is bool for value in branches.values()) or not any(branches.values()):
+            raise ValueError("Enable at least one Eta branch with true/false")
+        if not 0 < config["eta_max"] < float("inf"):
+            raise ValueError("method.eta_max must be finite and positive")
+
+        for i in layers:
+            model.blocks[i].attn = EtaTTT(
+                model.blocks[i].attn, config["eta_max"], **branches)
+
+        Source.__init__(self, model, config)
+        parameters = []
+        for name, parameter in model.named_parameters():
+            if name.rsplit(".", 1)[-1] in ("theta_swiglu", "theta_conv"):
+                parameter.requires_grad_(True)
+                self.parameter_names.append(name)
+                parameters.append(parameter)
+
+        self.optimizer = build_optimizer(parameters, config["optimizer"])
+        self.initial_optimizer = deepcopy(self.optimizer.state_dict())
+
+    def learned_inner_params(self):
+        bound = float(self.config["eta_max"])
+        return {
+            "kind": "eta",
+            "formula": "1 + eta_max * tanh(theta)",
+            "bound": bound,
+            "init_value": 1.0,
+            "arrays": _collect_inner_params(self.model, EtaTTT, lambda t: 1.0 + bound * t.tanh()),
+        }
+
+    def state_dict(self):
+        state = super().state_dict()
+        state["eta_options"] = {key: deepcopy(self.config[key])
+                                for key in ("eta_max", "branches", "layers")}
+        return state
+
+    def load_state_dict(self, state):
+        options = {key: self.config[key] for key in ("eta_max", "branches", "layers")}
+        if state["eta_options"] != options:
+            raise ValueError("Resume Eta settings differ from the saved experiment")
+        super().load_state_dict(state)
 
 
 class LambdaW0(Lambda):
@@ -613,7 +697,7 @@ class W0Last6(W0):
 
 
 METHODS = {"source": Source, "tent": Tent, "infomax": InfoMax, "lambda": Lambda,
-           "lambda_w0": LambdaW0, "eata": EATA, "sar": SAR, "deyo": DeYO}
+           "eta": Eta, "lambda_w0": LambdaW0, "eata": EATA, "sar": SAR, "deyo": DeYO}
 METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=LambdaEATA)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
