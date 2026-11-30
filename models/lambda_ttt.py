@@ -7,7 +7,7 @@ from .ttt_block import TTT
 
 
 class LambdaTTT(TTT):
-    def __init__(self, original, lambda_max=1.0, swiglu=True, conv=True, centered=False):
+    def __init__(self, original, lambda_max=1.0, swiglu=True, conv=True, centered=False, use_bias=False):
         # Reuse the loaded modules and weights without initializing a new model.
         nn.Module.__init__(self)
         self.dim = original.dim
@@ -17,12 +17,17 @@ class LambdaTTT(TTT):
         self.w1, self.w2, self.w3 = original.w1, original.w2, original.w3
         self.lambda_max = lambda_max
         self.centered = centered
+        self.use_bias = use_bias
 
         head_dim = self.dim // self.num_heads
         self.register_parameter("theta_swiglu", nn.Parameter(self.w1.new_zeros(
             1, self.num_heads, 1, head_dim)) if swiglu else None)
         self.register_parameter("theta_conv", nn.Parameter(self.w3.new_zeros(
             1, head_dim, 1, 1)) if conv else None)
+        self.register_parameter("b_swiglu", nn.Parameter(self.w1.new_zeros(
+            1, self.num_heads, 1, head_dim)) if (swiglu and use_bias) else None)
+        self.register_parameter("b_conv", nn.Parameter(self.w3.new_zeros(
+            1, head_dim, 1, 1)) if (conv and use_bias) else None)
 
     def inner_train_simplified_swiglu(self, k, v, w1, w2, lr=1.0):
         if self.theta_swiglu is None:
@@ -35,9 +40,12 @@ class LambdaTTT(TTT):
         v_hat = z1 * a
         lam = self.lambda_max * self.theta_swiglu.tanh()
 
-        # d[-v_hat*v + 0.5*lambda*u^2] / d(v_hat), u = v_hat or v_hat - mean_t(v_hat).
+        # d[-v_hat*(v+b) + 0.5*lambda*u^2] / d(v_hat), u = v_hat or v_hat - mean_t(v_hat).
         target = v_hat - v_hat.mean(dim=2, keepdim=True) if self.centered else v_hat
-        e = (lam * target - v) / float(v.shape[2]) * self.scale
+        residual = lam * target - v
+        if self.b_swiglu is not None:
+            residual = residual - self.b_swiglu
+        e = residual / float(v.shape[2]) * self.scale
         g1 = k.transpose(-2, -1) @ (e * a)
         g2 = k.transpose(-2, -1) @ (e * z1 * (sig * (1.0 + z2 * (1.0 - sig))))
 
@@ -53,7 +61,10 @@ class LambdaTTT(TTT):
         v_hat = F.conv2d(k, w, padding=1, groups=C)
         lam = self.lambda_max * self.theta_conv.tanh()
         target = v_hat - v_hat.mean(dim=(-2, -1), keepdim=True) if self.centered else v_hat
-        e = (lam * target - v) / float(H * W) * self.scale
+        residual = lam * target - v
+        if self.b_conv is not None:
+            residual = residual - self.b_conv
+        e = residual / float(H * W) * self.scale
 
         if implementation == "conv":
             g = F.conv2d(k.reshape(1, B * C, H, W),

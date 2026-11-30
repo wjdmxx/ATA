@@ -296,6 +296,21 @@ python run.py --config configs/val_50k.yaml configs/lambda_centered.yaml \
   run.name=lambda_centered_small --dry-run
 ```
 
+### LambdaBias / LambdaBiasTent：内层一阶偏置 + 二次曲率
+
+新增 `lambda_bias`（配置 `configs/lambda_bias.yaml`，外层 InfoMax）与 `lambda_bias_tent`（配置 `configs/lambda_bias_tent.yaml`，外层 Tent 预测熵）。两者通过 `LambdaTTT(..., use_bias=True)` 在原有二次项基础上加入逐通道可学习一阶偏置 $b_j$（初始为 0，形状与 $\theta$ 相同）：
+
+$$\ell_{\lambda,b} = \frac{\text{scale}}{N}\sum_t\sum_j\Big(-\hat v_{t,j}(v_{t,j} + b_j) + \frac{1}{2}\lambda_j\hat v_{t,j}^2\Big)$$
+
+对应闭式导数为 `(lambda * v_hat - v - b) / N * scale`。两者仅更新 $\theta$ 和 $b$（ViTTT-S 默认全层双路共 10,752 个标量），冻结全部原参数和 LN，$\theta=0, b=0$ 时与 Source 完全一致；沿用 Lambda 的层/分支开关、重置及 checkpoint 设置校验。原有方法保持不变。
+
+```bash
+# Small / extra 4 域 50K；换用 lambda_bias_tent.yaml 即切换为 Tent 外层目标。
+python run.py --config configs/val_50k.yaml configs/lambda_bias.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  run.name=lambda_bias_small --dry-run
+```
+
 ## LambdaW0：同时适应 loss 与快权重初值
 
 `configs/lambda_w0.yaml` 的方法名是 `lambda_w0`。外层目标仍为 InfoMax，同时更新 θ 和选中 TTT 分支的快权重初值 W0：SwiGLU 为原模型的 `w1/w2`，卷积为 `w3`。W0 从官方预训练权重开始，θ 从 0 开始；QKV、投影、MLP、全部 LN 和分类头冻结。内层更新仍使用原来的步长和归一化。

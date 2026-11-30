@@ -153,6 +153,7 @@ class InfoMax(Tent):
 
 class Lambda(InfoMax):
     centered_inner = False
+    use_inner_bias = False
 
     def __init__(self, model, config):
         layers = config["layers"]
@@ -172,13 +173,15 @@ class Lambda(InfoMax):
         for i in layers:
             model.blocks[i].attn = LambdaTTT(
                 model.blocks[i].attn, config["lambda_max"], **branches,
-                centered=self.centered_inner)
+                centered=self.centered_inner, use_bias=self.use_inner_bias)
 
-        # Snapshot the model including zero theta, then enable only theta.
+        # Snapshot the model including zero theta/b, then enable only inner-loss parameters.
         Source.__init__(self, model, config)
+        allowed = (("theta_swiglu", "theta_conv", "b_swiglu", "b_conv")
+                   if self.use_inner_bias else ("theta_swiglu", "theta_conv"))
         parameters = []
         for name, parameter in model.named_parameters():
-            if name.rsplit(".", 1)[-1] in ("theta_swiglu", "theta_conv"):
+            if name.rsplit(".", 1)[-1] in allowed:
                 parameter.requires_grad_(True)
                 self.parameter_names.append(name)
                 parameters.append(parameter)
@@ -535,6 +538,17 @@ class LambdaCenteredTent(_LambdaObjective):
     loss = Tent.loss
 
 
+class LambdaBias(_LambdaObjective):
+    """InfoMax on theta and per-channel inner bias b."""
+    use_inner_bias = True
+
+
+class LambdaBiasTent(_LambdaObjective):
+    """Tent's entropy objective on theta and per-channel inner bias b."""
+    use_inner_bias = True
+    loss = Tent.loss
+
+
 class LambdaDeYO(_LambdaObjective):
     """DeYO's unchanged filtering and update, optimizing only Lambda theta."""
     def __init__(self, model, config):
@@ -630,6 +644,7 @@ METHODS = {"source": Source, "tent": Tent, "infomax": InfoMax, "lambda": Lambda,
            "lambda_w0": LambdaW0, "eata": EATA, "sar": SAR, "deyo": DeYO}
 METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=LambdaEATA)
 METHODS.update(lambda_centered=LambdaCentered, lambda_centered_tent=LambdaCenteredTent)
+METHODS.update(lambda_bias=LambdaBias, lambda_bias_tent=LambdaBiasTent)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
 METHODS.update(tent_no_norm1=TentNoNorm1, tent_no_norm2=TentNoNorm2)
