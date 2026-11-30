@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from methods import LambdaBias, LambdaBiasTent, Tent, build_method
+from methods import InnerBias, InnerBiasTent, LambdaBias, LambdaBiasTent, Tent, build_method
 from models import build_model
 from models.lambda_ttt import LambdaTTT
 from models.ttt_block import TTT
@@ -83,6 +83,44 @@ class LambdaBiasGradientTests(unittest.TestCase):
 
         plain = self.plain.inner_train_3x3dwc(k, v, self.plain.w3, lr=0.4, implementation="prod")
         self.assertGreater((actual - plain).abs().max().item(), 1e-4)
+
+    def test_bias_only_closed_form_and_outer_gradients_match_explicit_loss(self):
+        block = LambdaTTT(TTT(8, 2).double(), use_bias=True, use_lambda=False)
+        self.assertIsNone(block.theta_swiglu)
+        self.assertIsNone(block.theta_conv)
+        with torch.no_grad():
+            block.b_swiglu.uniform_(-0.5, 0.5)
+            block.b_conv.uniform_(-0.5, 0.5)
+
+        k, v = torch.randn(2, 2, 9, 4, dtype=torch.double), torch.randn(2, 2, 9, 4, dtype=torch.double)
+        w1 = block.w1.detach().repeat(2, 1, 1, 1).requires_grad_()
+        w2 = block.w2.detach().repeat(2, 1, 1, 1).requires_grad_()
+        prediction = (k @ w1) * F.silu(k @ w2)
+        loss = (-prediction * (v + block.b_swiglu)).sum() / 9 * block.scale
+        gradients = torch.autograd.grad(loss, (w1, w2), create_graph=True)
+        expected = [w - 0.4 * g / (g.norm(dim=-2, keepdim=True) + 1)
+                    for w, g in zip((w1, w2), gradients)]
+        actual = block.inner_train_simplified_swiglu(k, v, block.w1, block.w2, lr=0.4)
+        for first, second in zip(actual, expected):
+            torch.testing.assert_close(first, second, rtol=1e-12, atol=1e-14)
+        actual_g = torch.autograd.grad(sum(w.square().sum() for w in actual), block.b_swiglu)[0]
+        expected_g = torch.autograd.grad(sum(w.square().sum() for w in expected), block.b_swiglu)[0]
+        torch.testing.assert_close(actual_g, expected_g, rtol=1e-11, atol=1e-14)
+        self.assertGreater(actual_g.abs().max().item(), 0)
+
+        kc, vc = torch.randn(2, 4, 3, 3, dtype=torch.double), torch.randn(2, 4, 3, 3, dtype=torch.double)
+        weights = block.w3.detach().repeat(2, 1, 1, 1).requires_grad_()
+        pred_c = F.conv2d(kc.reshape(1, 8, 3, 3), weights, padding=1, groups=8).reshape_as(vc)
+        loss_c = (-pred_c * (vc + block.b_conv)).sum() / 9 * block.scale
+        grad_c = torch.autograd.grad(loss_c, weights, create_graph=True)[0]
+        expected_c = weights - 0.4 * grad_c / (grad_c.norm(dim=(-2, -1), keepdim=True) + 1)
+        expected_gc = torch.autograd.grad(expected_c.square().sum(), block.b_conv)[0]
+        for implementation in ("prod", "conv"):
+            actual_c = block.inner_train_3x3dwc(kc, vc, block.w3, lr=0.4, implementation=implementation)
+            torch.testing.assert_close(actual_c, expected_c, rtol=1e-12, atol=1e-14)
+            actual_gc = torch.autograd.grad(actual_c.square().sum(), block.b_conv)[0]
+            torch.testing.assert_close(actual_gc, expected_gc, rtol=1e-11, atol=1e-14)
+            self.assertGreater(actual_gc.abs().max().item(), 0)
 
 
 class LambdaBiasMethodTests(unittest.TestCase):
@@ -201,6 +239,48 @@ class LambdaBiasMethodTests(unittest.TestCase):
                     method = build_method(deepcopy(self.model), changed)
                     with self.assertRaisesRegex(ValueError, "Lambda settings differ"):
                         method.load_state_dict(deepcopy(state))
+
+    def test_inner_bias_only_scopes_updates_reset_and_checkpoint(self):
+        self.assertIs(InnerBiasTent.loss, Tent.loss)
+        self.assertIs(InnerBiasTent.step, Tent.step)
+        expected = self.model(self.images).detach()
+
+        for name, cls, is_infomax in (("inner_bias", InnerBias, True),
+                                      ("inner_bias_tent", InnerBiasTent, False)):
+            with self.subTest(name=name):
+                config = self.config(name)
+                config["optimizer"]["lr"] = 0.1
+                method = build_method(deepcopy(self.model), config)
+                self.assertIs(type(method), cls)
+                names = {f"blocks.{i}.attn.b_{branch}" for i in range(3) for branch in ("swiglu", "conv")}
+                self.assertEqual(set(method.parameter_names), names)
+                self.assertEqual({n for n, p in method.model.named_parameters() if p.requires_grad}, names)
+                for block in method.model.blocks:
+                    self.assertIsNone(block.attn.theta_swiglu)
+                    self.assertIsNone(block.attn.theta_conv)
+                with torch.no_grad():
+                    torch.testing.assert_close(method.model(self.images), expected, rtol=0, atol=0)
+
+                logits, metrics = method.step(self.images)
+                torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+                self.assertEqual("marginal_entropy" in metrics, is_infomax)
+                self.assertTrue(any(p.count_nonzero() for p in method.model.parameters() if p.requires_grad))
+                self.assert_state_equal(
+                    self.model.state_dict(),
+                    {n: p for n, p in method.model.state_dict().items() if n not in method.parameter_names},
+                )
+
+                copy = build_method(deepcopy(self.model), deepcopy(config))
+                copy.load_state_dict(deepcopy(method.state_dict()))
+                first_logits, _ = method.step(self.images * 2)
+                second_logits, _ = copy.step(self.images * 2)
+                torch.testing.assert_close(first_logits, second_logits, rtol=0, atol=0)
+                copy.reset()
+                self.assertTrue(all(p.count_nonzero() == 0 for p in copy.model.parameters() if p.requires_grad))
+
+        model = build_model("small")
+        method = build_method(model, self.config("inner_bias"))
+        self.assertEqual(sum(p.numel() for p in model.parameters() if p.requires_grad), 5376)
 
 
 if __name__ == "__main__":

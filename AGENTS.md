@@ -25,6 +25,7 @@
 - Lambda 内层 loss 为 `scale/N * sum(-v_hat*v + 0.5*lambda*v_hat²)`；导数为 `(lambda*v_hat-v)/N*scale`，保持原始梯度归一化和内层步长 1。
 - 新增 `lambda_centered` / `lambda_centered_tent`：将内层二次项改为沿 token 维中心化后的平方，即 `scale/N * sum(-v_hat*v + 0.5*lambda*(v_hat - mean_t(v_hat))²)`（SwiGLU 沿 token 维 `N`、3×3 卷积沿空间维 `H×W` 求均值），对应导数为 `(lambda*(v_hat - mean_t(v_hat)) - v)/N*scale`；外层分别使用 InfoMax 和 Tent 熵目标，均只优化 θ（冻结全部原参数和 LN），沿用 Lambda 的 `lambda_max`/`branches`/`layers`、重置与 checkpoint Lambda 设置校验。原有 `lambda`/`lambda_tent` 及其他方法不变。学习率沿用 base 起点，需单独调优。
 - 新增 `lambda_bias` / `lambda_bias_tent`：在原 Lambda 内层 loss 中加入每通道一阶偏置项 `b`（初始为 0，与 θ 同形状，ViTTT-S 默认 θ+b 共 10,752 个可训练标量），即 `scale/N * sum(-v_hat*(v + b) + 0.5*lambda*v_hat²)`，对应导数为 `(lambda*v_hat - v - b)/N*scale`；外层分别使用 InfoMax 和 Tent 熵目标，仅优化 θ 和 `b`（冻结全部原参数和 LN），θ=0, b=0 时与 Source 完全一致，沿用 Lambda 的 `lambda_max`/`branches`/`layers`、重置与 checkpoint Lambda 设置校验。原有方法和配置保持不变。
+- 新增 `inner_bias` / `inner_bias_tent`：作为 `lambda_bias` 的纯一阶偏置消融（固定 λ=0，不注册 θ），内层 loss 为 `scale/N * sum(-v_hat*(v + b))`，对应导数为 `(-v - b)/N*scale`；外层分别为 InfoMax 和 Tent，仅优化 `b`（ViTTT-S 默认 5,376 个标量，与纯 `lambda` 参数量一致），b=0 时与 Source 完全一致，沿用层/分支开关、重置与 checkpoint 校验。
 - `lambda = lambda_max * tanh(theta)`，θ 初始为 0，`lambda_max` 默认 1。θ=0 时输出与 Source 完全一致。
 - `method.branches.swiglu/conv` 独立控制在哪一路加入 Lambda，默认均开启；关闭后该路仍执行原始 TTT。
 - `method.layers: all` 按实际模型层数选择，也可指定从 0 开始的 block 编号。SwiGLU 每头每输出通道独立 θ，卷积每通道独立 θ；ViTTT-S 默认共 5,376 个可训练标量。

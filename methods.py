@@ -154,6 +154,7 @@ class InfoMax(Tent):
 class Lambda(InfoMax):
     centered_inner = False
     use_inner_bias = False
+    use_inner_lambda = True
 
     def __init__(self, model, config):
         layers = config["layers"]
@@ -167,18 +168,22 @@ class Lambda(InfoMax):
         branches = config["branches"]
         if not all(type(value) is bool for value in branches.values()) or not any(branches.values()):
             raise ValueError("Enable at least one Lambda branch with true/false")
-        if not 0 < config["lambda_max"] < float("inf"):
+        if self.use_inner_lambda and not 0 < config["lambda_max"] < float("inf"):
             raise ValueError("method.lambda_max must be finite and positive")
 
         for i in layers:
             model.blocks[i].attn = LambdaTTT(
                 model.blocks[i].attn, config["lambda_max"], **branches,
-                centered=self.centered_inner, use_bias=self.use_inner_bias)
+                centered=self.centered_inner, use_bias=self.use_inner_bias,
+                use_lambda=self.use_inner_lambda)
 
         # Snapshot the model including zero theta/b, then enable only inner-loss parameters.
         Source.__init__(self, model, config)
-        allowed = (("theta_swiglu", "theta_conv", "b_swiglu", "b_conv")
-                   if self.use_inner_bias else ("theta_swiglu", "theta_conv"))
+        allowed = set()
+        if self.use_inner_lambda:
+            allowed.update(("theta_swiglu", "theta_conv"))
+        if self.use_inner_bias:
+            allowed.update(("b_swiglu", "b_conv"))
         parameters = []
         for name, parameter in model.named_parameters():
             if name.rsplit(".", 1)[-1] in allowed:
@@ -549,6 +554,19 @@ class LambdaBiasTent(_LambdaObjective):
     loss = Tent.loss
 
 
+class InnerBias(_LambdaObjective):
+    """InfoMax on per-channel inner bias b only (lambda fixed to 0)."""
+    use_inner_lambda = False
+    use_inner_bias = True
+
+
+class InnerBiasTent(_LambdaObjective):
+    """Tent's entropy objective on per-channel inner bias b only (lambda fixed to 0)."""
+    use_inner_lambda = False
+    use_inner_bias = True
+    loss = Tent.loss
+
+
 class LambdaDeYO(_LambdaObjective):
     """DeYO's unchanged filtering and update, optimizing only Lambda theta."""
     def __init__(self, model, config):
@@ -645,6 +663,7 @@ METHODS = {"source": Source, "tent": Tent, "infomax": InfoMax, "lambda": Lambda,
 METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=LambdaEATA)
 METHODS.update(lambda_centered=LambdaCentered, lambda_centered_tent=LambdaCenteredTent)
 METHODS.update(lambda_bias=LambdaBias, lambda_bias_tent=LambdaBiasTent)
+METHODS.update(inner_bias=InnerBias, inner_bias_tent=InnerBiasTent)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
 METHODS.update(tent_no_norm1=TentNoNorm1, tent_no_norm2=TentNoNorm2)

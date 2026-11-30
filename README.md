@@ -311,6 +311,8 @@ python run.py --config configs/val_50k.yaml configs/lambda_bias.yaml \
   run.name=lambda_bias_small --dry-run
 ```
 
+同时提供纯一阶偏置消融 `inner_bias`（`configs/inner_bias.yaml`，外层 InfoMax）与 `inner_bias_tent`（`configs/inner_bias_tent.yaml`，外层 Tent）：固定 $\lambda=0$ 不注册 $\theta$，仅优化逐通道 $b_j$（导数为 `(-v - b) / N * scale`，ViTTT-S 共 5,376 个标量，与纯 `lambda` 参数量一致），用于拆解二阶曲率 $\lambda$ 与一阶偏置 $b$ 的各自贡献。
+
 ## LambdaW0：同时适应 loss 与快权重初值
 
 `configs/lambda_w0.yaml` 的方法名是 `lambda_w0`。外层目标仍为 InfoMax，同时更新 θ 和选中 TTT 分支的快权重初值 W0：SwiGLU 为原模型的 `w1/w2`，卷积为 `w3`。W0 从官方预训练权重开始，θ 从 0 开始；QKV、投影、MLP、全部 LN 和分类头冻结。内层更新仍使用原来的步长和归一化。

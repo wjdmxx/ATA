@@ -7,7 +7,8 @@ from .ttt_block import TTT
 
 
 class LambdaTTT(TTT):
-    def __init__(self, original, lambda_max=1.0, swiglu=True, conv=True, centered=False, use_bias=False):
+    def __init__(self, original, lambda_max=1.0, swiglu=True, conv=True,
+                 centered=False, use_bias=False, use_lambda=True):
         # Reuse the loaded modules and weights without initializing a new model.
         nn.Module.__init__(self)
         self.dim = original.dim
@@ -18,31 +19,35 @@ class LambdaTTT(TTT):
         self.lambda_max = lambda_max
         self.centered = centered
         self.use_bias = use_bias
+        self.use_lambda = use_lambda
 
         head_dim = self.dim // self.num_heads
         self.register_parameter("theta_swiglu", nn.Parameter(self.w1.new_zeros(
-            1, self.num_heads, 1, head_dim)) if swiglu else None)
+            1, self.num_heads, 1, head_dim)) if (swiglu and use_lambda) else None)
         self.register_parameter("theta_conv", nn.Parameter(self.w3.new_zeros(
-            1, head_dim, 1, 1)) if conv else None)
+            1, head_dim, 1, 1)) if (conv and use_lambda) else None)
         self.register_parameter("b_swiglu", nn.Parameter(self.w1.new_zeros(
             1, self.num_heads, 1, head_dim)) if (swiglu and use_bias) else None)
         self.register_parameter("b_conv", nn.Parameter(self.w3.new_zeros(
             1, head_dim, 1, 1)) if (conv and use_bias) else None)
 
     def inner_train_simplified_swiglu(self, k, v, w1, w2, lr=1.0):
-        if self.theta_swiglu is None:
+        if self.theta_swiglu is None and self.b_swiglu is None:
             return super().inner_train_simplified_swiglu(k, v, w1, w2, lr)
 
         z1 = k @ w1
         z2 = k @ w2
         sig = F.sigmoid(z2)
         a = z2 * sig
-        v_hat = z1 * a
-        lam = self.lambda_max * self.theta_swiglu.tanh()
 
         # d[-v_hat*(v+b) + 0.5*lambda*u^2] / d(v_hat), u = v_hat or v_hat - mean_t(v_hat).
-        target = v_hat - v_hat.mean(dim=2, keepdim=True) if self.centered else v_hat
-        residual = lam * target - v
+        if self.theta_swiglu is not None:
+            v_hat = z1 * a
+            lam = self.lambda_max * self.theta_swiglu.tanh()
+            target = v_hat - v_hat.mean(dim=2, keepdim=True) if self.centered else v_hat
+            residual = lam * target - v
+        else:
+            residual = -v
         if self.b_swiglu is not None:
             residual = residual - self.b_swiglu
         e = residual / float(v.shape[2]) * self.scale
@@ -54,14 +59,17 @@ class LambdaTTT(TTT):
         return w1 - lr * g1, w2 - lr * g2
 
     def inner_train_3x3dwc(self, k, v, w, lr=1.0, implementation="prod"):
-        if self.theta_conv is None:
+        if self.theta_conv is None and self.b_conv is None:
             return super().inner_train_3x3dwc(k, v, w, lr, implementation)
 
         B, C, H, W = k.shape
-        v_hat = F.conv2d(k, w, padding=1, groups=C)
-        lam = self.lambda_max * self.theta_conv.tanh()
-        target = v_hat - v_hat.mean(dim=(-2, -1), keepdim=True) if self.centered else v_hat
-        residual = lam * target - v
+        if self.theta_conv is not None:
+            v_hat = F.conv2d(k, w, padding=1, groups=C)
+            lam = self.lambda_max * self.theta_conv.tanh()
+            target = v_hat - v_hat.mean(dim=(-2, -1), keepdim=True) if self.centered else v_hat
+            residual = lam * target - v
+        else:
+            residual = -v
         if self.b_conv is not None:
             residual = residual - self.b_conv
         e = residual / float(H * W) * self.scale
