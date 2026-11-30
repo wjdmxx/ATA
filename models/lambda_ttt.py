@@ -7,7 +7,7 @@ from .ttt_block import TTT
 
 
 class LambdaTTT(TTT):
-    def __init__(self, original, lambda_max=1.0, swiglu=True, conv=True):
+    def __init__(self, original, lambda_max=1.0, swiglu=True, conv=True, centered=False):
         # Reuse the loaded modules and weights without initializing a new model.
         nn.Module.__init__(self)
         self.dim = original.dim
@@ -16,6 +16,7 @@ class LambdaTTT(TTT):
         self.qkv, self.proj = original.qkv, original.proj
         self.w1, self.w2, self.w3 = original.w1, original.w2, original.w3
         self.lambda_max = lambda_max
+        self.centered = centered
 
         head_dim = self.dim // self.num_heads
         self.register_parameter("theta_swiglu", nn.Parameter(self.w1.new_zeros(
@@ -34,8 +35,9 @@ class LambdaTTT(TTT):
         v_hat = z1 * a
         lam = self.lambda_max * self.theta_swiglu.tanh()
 
-        # d[-v_hat*v + 0.5*lambda*v_hat^2] / d(v_hat).
-        e = (lam * v_hat - v) / float(v.shape[2]) * self.scale
+        # d[-v_hat*v + 0.5*lambda*u^2] / d(v_hat), u = v_hat or v_hat - mean_t(v_hat).
+        target = v_hat - v_hat.mean(dim=2, keepdim=True) if self.centered else v_hat
+        e = (lam * target - v) / float(v.shape[2]) * self.scale
         g1 = k.transpose(-2, -1) @ (e * a)
         g2 = k.transpose(-2, -1) @ (e * z1 * (sig * (1.0 + z2 * (1.0 - sig))))
 
@@ -50,7 +52,8 @@ class LambdaTTT(TTT):
         B, C, H, W = k.shape
         v_hat = F.conv2d(k, w, padding=1, groups=C)
         lam = self.lambda_max * self.theta_conv.tanh()
-        e = (lam * v_hat - v) / float(H * W) * self.scale
+        target = v_hat - v_hat.mean(dim=(-2, -1), keepdim=True) if self.centered else v_hat
+        e = (lam * target - v) / float(H * W) * self.scale
 
         if implementation == "conv":
             g = F.conv2d(k.reshape(1, B * C, H, W),

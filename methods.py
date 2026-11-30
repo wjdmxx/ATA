@@ -152,6 +152,8 @@ class InfoMax(Tent):
 
 
 class Lambda(InfoMax):
+    centered_inner = False
+
     def __init__(self, model, config):
         layers = config["layers"]
         if layers == "all":
@@ -169,7 +171,8 @@ class Lambda(InfoMax):
 
         for i in layers:
             model.blocks[i].attn = LambdaTTT(
-                model.blocks[i].attn, config["lambda_max"], **branches)
+                model.blocks[i].attn, config["lambda_max"], **branches,
+                centered=self.centered_inner)
 
         # Snapshot the model including zero theta, then enable only theta.
         Source.__init__(self, model, config)
@@ -521,6 +524,17 @@ class LambdaTent(_LambdaObjective):
     loss = Tent.loss
 
 
+class LambdaCentered(_LambdaObjective):
+    """InfoMax on theta with token-centered quadratic inner loss."""
+    centered_inner = True
+
+
+class LambdaCenteredTent(_LambdaObjective):
+    """Tent's entropy objective on theta with token-centered quadratic inner loss."""
+    centered_inner = True
+    loss = Tent.loss
+
+
 class LambdaDeYO(_LambdaObjective):
     """DeYO's unchanged filtering and update, optimizing only Lambda theta."""
     def __init__(self, model, config):
@@ -615,6 +629,7 @@ class W0Last6(W0):
 METHODS = {"source": Source, "tent": Tent, "infomax": InfoMax, "lambda": Lambda,
            "lambda_w0": LambdaW0, "eata": EATA, "sar": SAR, "deyo": DeYO}
 METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=LambdaEATA)
+METHODS.update(lambda_centered=LambdaCentered, lambda_centered_tent=LambdaCenteredTent)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
 METHODS.update(tent_no_norm1=TentNoNorm1, tent_no_norm2=TentNoNorm2)

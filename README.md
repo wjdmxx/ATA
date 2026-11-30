@@ -281,6 +281,21 @@ python run.py --config configs/val_50k.yaml configs/lambda_tent.yaml \
   run.name=lambda_tent_small --dry-run
 ```
 
+### LambdaCentered / LambdaCenteredTent：token 中心化内层二次项
+
+新增 `lambda_centered`（配置 `configs/lambda_centered.yaml`，外层 InfoMax）与 `lambda_centered_tent`（配置 `configs/lambda_centered_tent.yaml`，外层 Tent 预测熵）。两者通过 `LambdaTTT(..., centered=True)` 将内层二次正则替换为沿 token 维去均值后的平方：
+
+$$\ell_\lambda = \frac{\text{scale}}{N}\sum_t\Big(-\langle\hat v_t, v_t\rangle + \frac{1}{2}\sum_j \lambda_j(\hat v_{t,j} - \bar{\hat v}_j)^2\Big), \qquad \bar{\hat v}_j = \frac{1}{N}\sum_t \hat v_{t,j}$$
+
+其中 SwiGLU 沿 token 维 `N` 求均值、3×3 卷积分支沿空间维 `H×W` 求均值，对应闭式导数为 `(lambda * (v_hat - mean_t(v_hat)) - v) / N * scale`（均值项的链式偏导恒为 0）。两者仅更新 θ（ViTTT-S 默认 5,376 个标量），冻结全部原参数和 LN，θ=0 时与 Source 完全一致；沿用 Lambda 的层/分支开关、重置及 checkpoint 设置校验。原有 `lambda`、`lambda_tent` 及其他方法保持不变。
+
+```bash
+# Small / extra 4 域 50K；换用 lambda_centered_tent.yaml 即切换为 Tent 外层目标。
+python run.py --config configs/val_50k.yaml configs/lambda_centered.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  run.name=lambda_centered_small --dry-run
+```
+
 ## LambdaW0：同时适应 loss 与快权重初值
 
 `configs/lambda_w0.yaml` 的方法名是 `lambda_w0`。外层目标仍为 InfoMax，同时更新 θ 和选中 TTT 分支的快权重初值 W0：SwiGLU 为原模型的 `w1/w2`，卷积为 `w3`。W0 从官方预训练权重开始，θ 从 0 开始；QKV、投影、MLP、全部 LN 和分类头冻结。内层更新仍使用原来的步长和归一化。
