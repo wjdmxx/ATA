@@ -132,6 +132,31 @@ class SweepTests(unittest.TestCase):
             self.assertTrue(status["use_holder"])
             self.assertEqual(status["jobs"][0]["status"], "completed")
 
+    def test_make_plan_supports_optional_experiment_overrides_and_suffix(self):
+        settings = {
+            "gpus": [0, 1],
+            "seeds": [0],
+            "data_configs": {"val": "configs/val_50k.yaml"},
+            "experiments": [{
+                "model": "small",
+                "method": "lambda_bias",
+                "name_suffix": "blr0.1",
+                "learning_rates": [0.3, 1.0],
+                "overrides": ["method.b_lr=0.1"],
+                "minutes_per_domain": 1.5,
+            }],
+        }
+        jobs = sweep.make_plan(settings, Path("/tmp/ata-test-plan"))
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual({j["name"] for j in jobs}, {
+            "vittt_s_lambda_bias_blr0.1_sgd0.3_val50k_seed0",
+            "vittt_s_lambda_bias_blr0.1_sgd1_val50k_seed0",
+        })
+        for job in jobs:
+            config = load_config(job["configs"], job["overrides"])
+            self.assertAlmostEqual(config["method"]["b_lr"], 0.1)
+            self.assertAlmostEqual(config["method"]["optimizer"]["lr"], job["lr"])
+
 
 if __name__ == "__main__":
     unittest.main()

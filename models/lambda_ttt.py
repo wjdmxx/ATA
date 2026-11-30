@@ -91,3 +91,59 @@ class LambdaTTT(TTT):
 
         g = g / (g.norm(dim=[-2, -1], keepdim=True) + 1.0)
         return w.repeat(B, 1, 1, 1) - lr * g
+
+
+class QKBiasTTT(TTT):
+    """Per-channel additive bias after q or k projection; original inner rule stays intact."""
+    def __init__(self, original, target, swiglu=True, conv=True):
+        if target not in ("q", "k"):
+            raise ValueError("target must be 'q' or 'k'")
+        nn.Module.__init__(self)
+        self.dim = original.dim
+        self.num_heads = original.num_heads
+        self.scale = original.scale
+        self.qkv, self.proj = original.qkv, original.proj
+        self.w1, self.w2, self.w3 = original.w1, original.w2, original.w3
+        self.target = target
+
+        head_dim = self.dim // self.num_heads
+        self.register_parameter("b_swiglu", nn.Parameter(self.w1.new_zeros(
+            1, self.num_heads, 1, head_dim)) if swiglu else None)
+        self.register_parameter("b_conv", nn.Parameter(self.w3.new_zeros(
+            1, head_dim, 1, 1)) if conv else None)
+
+    def forward(self, x, h, w, rope=None):
+        b, n, c = x.shape
+        d = c // self.num_heads
+
+        q1, k1, v1, q2, k2, v2 = torch.split(self.qkv(x), [c, c, c, d, d, d], dim=-1)
+        if self.target == "q" and self.b_swiglu is not None:
+            q1 = q1 + self.b_swiglu.reshape(1, 1, c)
+        if self.target == "k" and self.b_swiglu is not None:
+            k1 = k1 + self.b_swiglu.reshape(1, 1, c)
+        if rope is not None:
+            q1 = rope(q1.reshape(b, h, w, c)).reshape(b, n, self.num_heads, d).transpose(1, 2)
+            k1 = rope(k1.reshape(b, h, w, c)).reshape(b, n, self.num_heads, d).transpose(1, 2)
+        else:
+            q1 = q1.reshape(b, n, self.num_heads, d).transpose(1, 2)
+            k1 = k1.reshape(b, n, self.num_heads, d).transpose(1, 2)
+        v1 = v1.reshape(b, n, self.num_heads, d).transpose(1, 2)
+        q2 = q2.reshape(b, h, w, d).permute(0, 3, 1, 2)
+        k2 = k2.reshape(b, h, w, d).permute(0, 3, 1, 2)
+        v2 = v2.reshape(b, h, w, d).permute(0, 3, 1, 2)
+        if self.target == "q" and self.b_conv is not None:
+            q2 = q2 + self.b_conv
+        if self.target == "k" and self.b_conv is not None:
+            k2 = k2 + self.b_conv
+
+        w1, w2 = self.inner_train_simplified_swiglu(k1, v1, self.w1, self.w2)
+        w3 = self.inner_train_3x3dwc(k2, v2, self.w3, implementation="prod")
+
+        x1 = (q1 @ w1) * F.silu(q1 @ w2)
+        x1 = x1.transpose(1, 2).reshape(b, n, c)
+        x2 = F.conv2d(q2.reshape(1, b * d, h, w), w3, padding=1, groups=b * d)
+        x2 = x2.reshape(b, d, n).transpose(1, 2)
+
+        x = torch.cat([x1, x2], dim=-1)
+        x = self.proj(x)
+        return x

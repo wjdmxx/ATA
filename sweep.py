@@ -39,14 +39,16 @@ def make_plan(settings, output):
             size = {"base": "b", "small": "s", "tiny": "t"}[model]
             for lr in experiment["learning_rates"]:
                 for split, data_config in settings["data_configs"].items():
-                    name = f"vittt_{size}_{method}_sgd{lr:g}_{split}50k_seed{seed}"
+                    suffix = f"_{experiment['name_suffix']}" if experiment.get("name_suffix") else ""
+                    name = f"vittt_{size}_{method}{suffix}_sgd{lr:g}_{split}50k_seed{seed}"
                     configs = [str(ROOT / data_config), str(ROOT / f"configs/{method}.yaml")]
                     overrides = [f"model.name={model}",
                                  f"model.checkpoint=weights/pretrained/vittt_{model}.pth",
                                  "method.optimizer.name=sgd", f"method.optimizer.lr={Decimal(str(lr)):f}",
                                  "method.optimizer.momentum=0.9", "method.optimizer.weight_decay=0.0",
                                  "data.batch_size=64", "run.save_weights=none",
-                                 f"run.seed={seed}", f"run.name={name}", f"run.output={output / 'runs'}"]
+                                 f"run.seed={seed}", f"run.name={name}", f"run.output={output / 'runs'}",
+                                 *experiment.get("overrides", ())]
                     config = load_config(configs, overrides)
                     stage.append({"name": name, "model": model, "method": method,
                                   "lr": lr, "seed": seed, "split": split,

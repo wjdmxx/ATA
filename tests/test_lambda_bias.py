@@ -14,7 +14,7 @@ from models import build_model
 from models.lambda_ttt import LambdaTTT
 from models.ttt_block import TTT
 from models.vittt import VisionTransformer
-from utils import load_config
+from utils import load_config, resume_config
 
 
 def small_model():
@@ -281,6 +281,51 @@ class LambdaBiasMethodTests(unittest.TestCase):
         model = build_model("small")
         method = build_method(model, self.config("inner_bias"))
         self.assertEqual(sum(p.numel() for p in model.parameters() if p.requires_grad), 5376)
+
+    def test_separate_b_lr_param_groups_reset_and_resume_config(self):
+        for name in ("lambda_bias", "lambda_bias_tent"):
+            with self.subTest(name=name):
+                full_cfg = load_config([ROOT / f"configs/{name}.yaml"],
+                                       ["method.optimizer.lr=0.3", "method.b_lr=0.1"])
+                method = build_method(deepcopy(self.model), full_cfg["method"])
+                self.assertEqual(len(method.optimizer.param_groups), 2)
+                self.assertAlmostEqual(method.optimizer.param_groups[0]["lr"], 0.3)
+                self.assertAlmostEqual(method.optimizer.param_groups[1]["lr"], 0.1)
+                self.assertEqual(method.optimizer.param_groups[0]["momentum"],
+                                 method.optimizer.param_groups[1]["momentum"])
+
+                # Verify theta uses lr=0.3 while b uses b_lr=0.1 by comparing with scaled shared lr.
+                shared_cfg = deepcopy(full_cfg["method"])
+                shared_cfg["b_lr"] = None
+                shared_cfg["optimizer"]["lr"] = 0.1
+                shared = build_method(deepcopy(self.model), shared_cfg)
+                method.step(self.images)
+                shared.step(self.images)
+                named_sep = dict(method.model.named_parameters())
+                named_sh = dict(shared.model.named_parameters())
+                for pname in method.parameter_names:
+                    if ".b_" in pname:
+                        torch.testing.assert_close(named_sep[pname], named_sh[pname], rtol=1e-6, atol=1e-7)
+                    elif ".theta_" in pname:
+                        torch.testing.assert_close(named_sep[pname], named_sh[pname] * 3.0, rtol=1e-6, atol=1e-7)
+
+                method.reset()
+                self.assertFalse(method.optimizer.state)
+                self.assertTrue(all(p.count_nonzero() == 0 for p in method.model.parameters() if p.requires_grad))
+
+                other_cfg = load_config([ROOT / f"configs/{name}.yaml"],
+                                        ["method.optimizer.lr=0.3", "method.b_lr=0.05"])
+                self.assertNotEqual(resume_config(full_cfg), resume_config(other_cfg))
+                legacy_cfg = load_config([ROOT / f"configs/{name}.yaml"])
+                legacy_without = deepcopy(legacy_cfg)
+                legacy_without["method"].pop("b_lr")
+                self.assertEqual(resume_config(legacy_cfg), resume_config(legacy_without))
+
+        for bad in (0, -0.1, float("inf"), float("nan")):
+            cfg = self.config("lambda_bias")
+            cfg["b_lr"] = bad
+            with self.assertRaises(ValueError):
+                build_method(deepcopy(self.model), cfg)
 
 
 if __name__ == "__main__":

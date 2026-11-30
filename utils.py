@@ -239,6 +239,10 @@ def resume_config(config):
     if result["method"]["name"] not in ("lambda", "lambda_w0"):
         for key in ("lambda_max", "branches", "layers"):
             result["method"].pop(key, None)
+    if result["method"]["name"] not in ("lambda_bias", "lambda_bias_tent"):
+        result["method"].pop("b_lr", None)
+    else:
+        result["method"].setdefault("b_lr", None)
 
     # Checkpoints saved before clean ImageNet support were ImageNet-C runs.
     result["data"].setdefault("name", "imagenet_c")

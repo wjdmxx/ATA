@@ -11,7 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from models.lambda_ttt import LambdaTTT
+from models.lambda_ttt import LambdaTTT, QKBiasTTT
 from sam import SAM
 
 
@@ -179,19 +179,26 @@ class Lambda(InfoMax):
 
         # Snapshot the model including zero theta/b, then enable only inner-loss parameters.
         Source.__init__(self, model, config)
-        allowed = set()
-        if self.use_inner_lambda:
-            allowed.update(("theta_swiglu", "theta_conv"))
-        if self.use_inner_bias:
-            allowed.update(("b_swiglu", "b_conv"))
-        parameters = []
+        theta_params, bias_params = [], []
         for name, parameter in model.named_parameters():
-            if name.rsplit(".", 1)[-1] in allowed:
+            leaf = name.rsplit(".", 1)[-1]
+            if self.use_inner_lambda and leaf in ("theta_swiglu", "theta_conv"):
                 parameter.requires_grad_(True)
                 self.parameter_names.append(name)
-                parameters.append(parameter)
+                theta_params.append(parameter)
+            elif self.use_inner_bias and leaf in ("b_swiglu", "b_conv"):
+                parameter.requires_grad_(True)
+                self.parameter_names.append(name)
+                bias_params.append(parameter)
 
-        self.optimizer = build_optimizer(parameters, config["optimizer"])
+        b_lr = config.get("b_lr") if (self.use_inner_lambda and self.use_inner_bias) else None
+        if b_lr is not None:
+            if not 0 < b_lr < float("inf"):
+                raise ValueError("method.b_lr must be finite and positive")
+            self.optimizer = build_optimizer(theta_params, config["optimizer"])
+            self.optimizer.add_param_group({"params": bias_params, "lr": b_lr})
+        else:
+            self.optimizer = build_optimizer(theta_params + bias_params, config["optimizer"])
         self.initial_optimizer = deepcopy(self.optimizer.state_dict())
 
 
@@ -567,6 +574,67 @@ class InnerBiasTent(_LambdaObjective):
     loss = Tent.loss
 
 
+class _QKBias(InfoMax):
+    """InfoMax on per-channel additive bias after q or k projection."""
+    target = None
+
+    def __init__(self, model, config):
+        layers = config["layers"]
+        if layers == "all":
+            layers = list(range(len(model.blocks)))
+        if (not isinstance(layers, list) or not layers
+                or any(type(i) is not int or not 0 <= i < len(model.blocks) for i in layers)
+                or len(set(layers)) != len(layers)):
+            raise ValueError("method.layers must be 'all' or distinct zero-based block indices")
+
+        branches = config["branches"]
+        if not all(type(value) is bool for value in branches.values()) or not any(branches.values()):
+            raise ValueError("Enable at least one branch with true/false")
+
+        for i in layers:
+            model.blocks[i].attn = QKBiasTTT(model.blocks[i].attn, self.target, **branches)
+
+        Source.__init__(self, model, config)
+        parameters = []
+        for name, parameter in model.named_parameters():
+            if name.rsplit(".", 1)[-1] in ("b_swiglu", "b_conv"):
+                parameter.requires_grad_(True)
+                self.parameter_names.append(name)
+                parameters.append(parameter)
+
+        self.optimizer = build_optimizer(parameters, config["optimizer"])
+        self.initial_optimizer = deepcopy(self.optimizer.state_dict())
+
+    def state_dict(self):
+        state = super().state_dict()
+        state["qk_bias_options"] = {
+            "target": self.target,
+            "branches": deepcopy(self.config["branches"]),
+            "layers": deepcopy(self.config["layers"]),
+        }
+        return state
+
+    def load_state_dict(self, state):
+        options = {
+            "target": self.target,
+            "branches": self.config["branches"],
+            "layers": self.config["layers"],
+        }
+        if state["qk_bias_options"] != options:
+            raise ValueError("Resume QK-bias settings differ from the saved experiment")
+        super().load_state_dict(state)
+
+
+class QBias(_QKBias):
+    """Per-channel additive bias after q projection."""
+    target = "q"
+
+
+class KBias(_QKBias):
+    """Per-channel additive bias after k projection."""
+    target = "k"
+
+
 class LambdaDeYO(_LambdaObjective):
     """DeYO's unchanged filtering and update, optimizing only Lambda theta."""
     def __init__(self, model, config):
@@ -664,6 +732,7 @@ METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=Lambd
 METHODS.update(lambda_centered=LambdaCentered, lambda_centered_tent=LambdaCenteredTent)
 METHODS.update(lambda_bias=LambdaBias, lambda_bias_tent=LambdaBiasTent)
 METHODS.update(inner_bias=InnerBias, inner_bias_tent=InnerBiasTent)
+METHODS.update(q_bias=QBias, k_bias=KBias)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
 METHODS.update(tent_no_norm1=TentNoNorm1, tent_no_norm2=TentNoNorm2)
