@@ -311,7 +311,7 @@ python run.py --config configs/val_50k.yaml configs/lambda_bias.yaml \
   run.name=lambda_bias_small --dry-run
 ```
 
-同时提供纯一阶偏置消融 `inner_bias`（`configs/inner_bias.yaml`，外层 InfoMax）与 `inner_bias_tent`（`configs/inner_bias_tent.yaml`，外层 Tent）：固定 $\lambda=0$ 不注册 $\theta$，仅优化逐通道 $b_j$（导数为 `(-v - b) / N * scale`，ViTTT-S 共 5,376 个标量，与纯 `lambda` 参数量一致），用于拆解二阶曲率 $\lambda$ 与一阶偏置 $b$ 的各自贡献。`lambda_bias` / `lambda_bias_tent` 也支持可选的 `method.b_lr`（默认 `null` 与 $\theta$ 共用 `method.optimizer.lr`；设为正数时分为 $\theta$ 与 $b$ 两组独立学习率）。
+同时提供纯一阶偏置消融 `inner_bias`（`configs/inner_bias.yaml`，外层 InfoMax）与 `inner_bias_tent`（`configs/inner_bias_tent.yaml`，外层 Tent）：固定 $\lambda=0$ 不注册 $\theta$，仅优化逐通道 $b_j$（导数为 `(-v - b) / N * scale`，ViTTT-S 共 5,376 个标量，与纯 `lambda` 参数量一致），用于拆解二阶曲率 $\lambda$ 与一阶偏置 $b$ 的各自贡献。另提供有界版本 `inner_bias_tanh`（`configs/inner_bias_tanh.yaml`，外层 InfoMax），通过 `b = b_max * tanh(phi)`（默认 `method.b_max=1.0`）限制单通道偏置幅值以防止长流浅层漂移。`lambda_bias` / `lambda_bias_tent` 也支持可选的 `method.b_lr`（默认 `null` 与 $\theta$ 共用 `method.optimizer.lr`；设为正数时分为 $\theta$ 与 $b$ 两组独立学习率）。
 
 为对照 `q` / `k` / `v` 偏置位置，另提供 `q_bias`（`configs/q_bias.yaml`）与 `k_bias`（`configs/k_bias.yaml`）：外层 InfoMax，通过 `QKBiasTTT` 在 `q` 或 `k` 投影后对 SwiGLU 与卷积两路逐通道加可学习偏置（初始 0、无 `tanh`、形状与 `inner_bias` 一致，ViTTT-S 共 5,376 个标量），原始内层 TTT 规则及其他参数冻结。
 

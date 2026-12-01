@@ -9,7 +9,7 @@ from torch.nn import functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from methods import InnerBias, InnerBiasTent, LambdaBias, LambdaBiasTent, Tent, build_method
+from methods import InnerBias, InnerBiasTanh, InnerBiasTent, LambdaBias, LambdaBiasTent, Tent, build_method
 from models import build_model
 from models.lambda_ttt import LambdaTTT
 from models.ttt_block import TTT
@@ -112,6 +112,44 @@ class LambdaBiasGradientTests(unittest.TestCase):
         weights = block.w3.detach().repeat(2, 1, 1, 1).requires_grad_()
         pred_c = F.conv2d(kc.reshape(1, 8, 3, 3), weights, padding=1, groups=8).reshape_as(vc)
         loss_c = (-pred_c * (vc + block.b_conv)).sum() / 9 * block.scale
+        grad_c = torch.autograd.grad(loss_c, weights, create_graph=True)[0]
+        expected_c = weights - 0.4 * grad_c / (grad_c.norm(dim=(-2, -1), keepdim=True) + 1)
+        expected_gc = torch.autograd.grad(expected_c.square().sum(), block.b_conv)[0]
+        for implementation in ("prod", "conv"):
+            actual_c = block.inner_train_3x3dwc(kc, vc, block.w3, lr=0.4, implementation=implementation)
+            torch.testing.assert_close(actual_c, expected_c, rtol=1e-12, atol=1e-14)
+            actual_gc = torch.autograd.grad(actual_c.square().sum(), block.b_conv)[0]
+            torch.testing.assert_close(actual_gc, expected_gc, rtol=1e-11, atol=1e-14)
+            self.assertGreater(actual_gc.abs().max().item(), 0)
+
+    def test_bounded_bias_tanh_closed_form_and_outer_gradients_match_explicit_loss(self):
+        block = LambdaTTT(TTT(8, 2).double(), use_bias=True, use_lambda=False, b_max=1.3)
+        with torch.no_grad():
+            block.b_swiglu.uniform_(-1.2, 1.2)
+            block.b_conv.uniform_(-1.2, 1.2)
+
+        k, v = torch.randn(2, 2, 9, 4, dtype=torch.double), torch.randn(2, 2, 9, 4, dtype=torch.double)
+        w1 = block.w1.detach().repeat(2, 1, 1, 1).requires_grad_()
+        w2 = block.w2.detach().repeat(2, 1, 1, 1).requires_grad_()
+        prediction = (k @ w1) * F.silu(k @ w2)
+        b_eff = 1.3 * block.b_swiglu.tanh()
+        loss = (-prediction * (v + b_eff)).sum() / 9 * block.scale
+        gradients = torch.autograd.grad(loss, (w1, w2), create_graph=True)
+        expected = [w - 0.4 * g / (g.norm(dim=-2, keepdim=True) + 1)
+                    for w, g in zip((w1, w2), gradients)]
+        actual = block.inner_train_simplified_swiglu(k, v, block.w1, block.w2, lr=0.4)
+        for first, second in zip(actual, expected):
+            torch.testing.assert_close(first, second, rtol=1e-12, atol=1e-14)
+        actual_g = torch.autograd.grad(sum(w.square().sum() for w in actual), block.b_swiglu)[0]
+        expected_g = torch.autograd.grad(sum(w.square().sum() for w in expected), block.b_swiglu)[0]
+        torch.testing.assert_close(actual_g, expected_g, rtol=1e-11, atol=1e-14)
+        self.assertGreater(actual_g.abs().max().item(), 0)
+
+        kc, vc = torch.randn(2, 4, 3, 3, dtype=torch.double), torch.randn(2, 4, 3, 3, dtype=torch.double)
+        weights = block.w3.detach().repeat(2, 1, 1, 1).requires_grad_()
+        pred_c = F.conv2d(kc.reshape(1, 8, 3, 3), weights, padding=1, groups=8).reshape_as(vc)
+        bc_eff = 1.3 * block.b_conv.tanh()
+        loss_c = (-pred_c * (vc + bc_eff)).sum() / 9 * block.scale
         grad_c = torch.autograd.grad(loss_c, weights, create_graph=True)[0]
         expected_c = weights - 0.4 * grad_c / (grad_c.norm(dim=(-2, -1), keepdim=True) + 1)
         expected_gc = torch.autograd.grad(expected_c.square().sum(), block.b_conv)[0]
@@ -326,6 +364,63 @@ class LambdaBiasMethodTests(unittest.TestCase):
             cfg["b_lr"] = bad
             with self.assertRaises(ValueError):
                 build_method(deepcopy(self.model), cfg)
+
+    def test_inner_bias_tanh_scopes_bounds_reset_and_checkpoint(self):
+        full_cfg = load_config([ROOT / "configs/inner_bias_tanh.yaml"])
+        config = deepcopy(full_cfg["method"])
+        self.assertEqual(config["b_max"], 1.0)
+        config["optimizer"]["lr"] = 0.5
+        method = build_method(deepcopy(self.model), config)
+        self.assertIs(type(method), InnerBiasTanh)
+        expected = self.model(self.images).detach()
+        with torch.no_grad():
+            torch.testing.assert_close(method.model(self.images), expected, rtol=0, atol=0)
+        for block in method.model.blocks:
+            self.assertEqual(block.attn.b_max, 1.0)
+            self.assertIsNone(block.attn.theta_swiglu)
+            self.assertIsNone(block.attn.theta_conv)
+
+        # Once phi is non-trivial, bounded tanh(phi) differs from unbounded phi.
+        unbounded_cfg = self.config("inner_bias")
+        unbounded_cfg["optimizer"]["lr"] = 0.5
+        unbounded = build_method(deepcopy(self.model), unbounded_cfg)
+        with torch.no_grad():
+            for name in method.parameter_names:
+                dict(method.model.named_parameters())[name].fill_(1.5)
+                dict(unbounded.model.named_parameters())[name].fill_(1.5)
+        bounded_logits, _ = method.step(self.images)
+        unbounded_logits, _ = unbounded.step(self.images)
+        self.assertGreater((bounded_logits - unbounded_logits).abs().max().item(), 1e-4)
+        diffs = [(dict(method.model.named_parameters())[n] - dict(unbounded.model.named_parameters())[n]).abs().max().item()
+                 for n in method.parameter_names]
+        self.assertGreater(max(diffs), 1e-6)
+
+        state = deepcopy(method.state_dict())
+        copy = build_method(deepcopy(self.model), deepcopy(config))
+        copy.load_state_dict(deepcopy(state))
+        l1, _ = method.step(self.images)
+        l2, _ = copy.step(self.images)
+        torch.testing.assert_close(l1, l2, rtol=0, atol=0)
+
+        changed = deepcopy(config)
+        changed["b_max"] = 2.0
+        with self.assertRaisesRegex(ValueError, "b_max differs"):
+            build_method(deepcopy(self.model), changed).load_state_dict(deepcopy(state))
+        other_full = load_config([ROOT / "configs/inner_bias_tanh.yaml"], ["method.b_max=2.0"])
+        self.assertNotEqual(resume_config(full_cfg), resume_config(other_full))
+
+        copy.reset()
+        self.assertTrue(all(p.count_nonzero() == 0 for p in copy.model.parameters() if p.requires_grad))
+
+        for bad in (None, 0, -1.0, float("inf"), float("nan")):
+            bad_cfg = deepcopy(config)
+            bad_cfg["b_max"] = bad
+            with self.assertRaises(ValueError):
+                build_method(deepcopy(self.model), bad_cfg)
+
+        model = build_model("small")
+        self.assertEqual(sum(p.numel() for p in build_method(model, self.config("inner_bias_tanh")).model.parameters()
+                             if p.requires_grad), 5376)
 
 
 if __name__ == "__main__":

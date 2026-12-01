@@ -8,7 +8,7 @@ from .ttt_block import TTT
 
 class LambdaTTT(TTT):
     def __init__(self, original, lambda_max=1.0, swiglu=True, conv=True,
-                 centered=False, use_bias=False, use_lambda=True):
+                 centered=False, use_bias=False, use_lambda=True, b_max=None):
         # Reuse the loaded modules and weights without initializing a new model.
         nn.Module.__init__(self)
         self.dim = original.dim
@@ -20,6 +20,7 @@ class LambdaTTT(TTT):
         self.centered = centered
         self.use_bias = use_bias
         self.use_lambda = use_lambda
+        self.b_max = b_max
 
         head_dim = self.dim // self.num_heads
         self.register_parameter("theta_swiglu", nn.Parameter(self.w1.new_zeros(
@@ -30,6 +31,9 @@ class LambdaTTT(TTT):
             1, self.num_heads, 1, head_dim)) if (swiglu and use_bias) else None)
         self.register_parameter("b_conv", nn.Parameter(self.w3.new_zeros(
             1, head_dim, 1, 1)) if (conv and use_bias) else None)
+
+    def _effective_bias(self, parameter):
+        return self.b_max * parameter.tanh() if self.b_max is not None else parameter
 
     def inner_train_simplified_swiglu(self, k, v, w1, w2, lr=1.0):
         if self.theta_swiglu is None and self.b_swiglu is None:
@@ -49,7 +53,7 @@ class LambdaTTT(TTT):
         else:
             residual = -v
         if self.b_swiglu is not None:
-            residual = residual - self.b_swiglu
+            residual = residual - self._effective_bias(self.b_swiglu)
         e = residual / float(v.shape[2]) * self.scale
         g1 = k.transpose(-2, -1) @ (e * a)
         g2 = k.transpose(-2, -1) @ (e * z1 * (sig * (1.0 + z2 * (1.0 - sig))))
@@ -71,7 +75,7 @@ class LambdaTTT(TTT):
         else:
             residual = -v
         if self.b_conv is not None:
-            residual = residual - self.b_conv
+            residual = residual - self._effective_bias(self.b_conv)
         e = residual / float(H * W) * self.scale
 
         if implementation == "conv":

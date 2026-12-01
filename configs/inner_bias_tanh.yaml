@@ -1,0 +1,11 @@
+method:
+  name: inner_bias_tanh
+  parameters: bias              # Only bounded inner bias b = b_max * tanh(phi); lambda=0
+  b_max: 1.0
+  branches:
+    swiglu: true
+    conv: true
+  layers: all                    # Or zero-based block indices, e.g. [0, 1, 11]
+  diversity_weight: 1.0          # Outer InfoMax: mean entropy - entropy of mean prediction
+run:
+  name: inner_bias_tanh_tiny
