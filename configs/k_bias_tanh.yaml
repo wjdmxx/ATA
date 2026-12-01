@@ -1,0 +1,11 @@
+method:
+  name: k_bias_tanh
+  parameters: bias              # Bounded k projection bias b = b_max * tanh(phi)
+  b_max: 1.0
+  branches:
+    swiglu: true
+    conv: true
+  layers: all
+  diversity_weight: 1.0
+run:
+  name: k_bias_tanh_tiny

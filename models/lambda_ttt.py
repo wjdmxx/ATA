@@ -98,10 +98,10 @@ class LambdaTTT(TTT):
 
 
 class QKBiasTTT(TTT):
-    """Per-channel additive bias after q or k projection; original inner rule stays intact."""
-    def __init__(self, original, target, swiglu=True, conv=True):
-        if target not in ("q", "k"):
-            raise ValueError("target must be 'q' or 'k'")
+    """Per-channel additive bias on q, k, or pre-proj output o; original inner rule stays intact."""
+    def __init__(self, original, target, swiglu=True, conv=True, b_max=None):
+        if target not in ("q", "k", "o"):
+            raise ValueError("target must be 'q', 'k', or 'o'")
         nn.Module.__init__(self)
         self.dim = original.dim
         self.num_heads = original.num_heads
@@ -109,6 +109,7 @@ class QKBiasTTT(TTT):
         self.qkv, self.proj = original.qkv, original.proj
         self.w1, self.w2, self.w3 = original.w1, original.w2, original.w3
         self.target = target
+        self.b_max = b_max
 
         head_dim = self.dim // self.num_heads
         self.register_parameter("b_swiglu", nn.Parameter(self.w1.new_zeros(
@@ -116,15 +117,18 @@ class QKBiasTTT(TTT):
         self.register_parameter("b_conv", nn.Parameter(self.w3.new_zeros(
             1, head_dim, 1, 1)) if conv else None)
 
+    def _effective_bias(self, parameter):
+        return self.b_max * parameter.tanh() if self.b_max is not None else parameter
+
     def forward(self, x, h, w, rope=None):
         b, n, c = x.shape
         d = c // self.num_heads
 
         q1, k1, v1, q2, k2, v2 = torch.split(self.qkv(x), [c, c, c, d, d, d], dim=-1)
         if self.target == "q" and self.b_swiglu is not None:
-            q1 = q1 + self.b_swiglu.reshape(1, 1, c)
+            q1 = q1 + self._effective_bias(self.b_swiglu).reshape(1, 1, c)
         if self.target == "k" and self.b_swiglu is not None:
-            k1 = k1 + self.b_swiglu.reshape(1, 1, c)
+            k1 = k1 + self._effective_bias(self.b_swiglu).reshape(1, 1, c)
         if rope is not None:
             q1 = rope(q1.reshape(b, h, w, c)).reshape(b, n, self.num_heads, d).transpose(1, 2)
             k1 = rope(k1.reshape(b, h, w, c)).reshape(b, n, self.num_heads, d).transpose(1, 2)
@@ -136,9 +140,9 @@ class QKBiasTTT(TTT):
         k2 = k2.reshape(b, h, w, d).permute(0, 3, 1, 2)
         v2 = v2.reshape(b, h, w, d).permute(0, 3, 1, 2)
         if self.target == "q" and self.b_conv is not None:
-            q2 = q2 + self.b_conv
+            q2 = q2 + self._effective_bias(self.b_conv)
         if self.target == "k" and self.b_conv is not None:
-            k2 = k2 + self.b_conv
+            k2 = k2 + self._effective_bias(self.b_conv)
 
         w1, w2 = self.inner_train_simplified_swiglu(k1, v1, self.w1, self.w2)
         w3 = self.inner_train_3x3dwc(k2, v2, self.w3, implementation="prod")
@@ -147,6 +151,11 @@ class QKBiasTTT(TTT):
         x1 = x1.transpose(1, 2).reshape(b, n, c)
         x2 = F.conv2d(q2.reshape(1, b * d, h, w), w3, padding=1, groups=b * d)
         x2 = x2.reshape(b, d, n).transpose(1, 2)
+
+        if self.target == "o" and self.b_swiglu is not None:
+            x1 = x1 + self._effective_bias(self.b_swiglu).reshape(1, 1, c)
+        if self.target == "o" and self.b_conv is not None:
+            x2 = x2 + self._effective_bias(self.b_conv).reshape(1, 1, d)
 
         x = torch.cat([x1, x2], dim=-1)
         x = self.proj(x)

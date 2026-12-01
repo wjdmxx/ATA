@@ -8,12 +8,12 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from methods import KBias, QBias, build_method
+from methods import KBias, KBiasTanh, OBias, OBiasTanh, QBias, QBiasTanh, build_method
 from models import build_model
 from models.lambda_ttt import QKBiasTTT
 from models.ttt_block import TTT
 from models.vittt import VisionTransformer
-from utils import load_config
+from utils import load_config, resume_config
 
 
 def small_model():
@@ -56,6 +56,50 @@ class QKBiasBlockTests(unittest.TestCase):
                                            rtol=1e-12, atol=1e-14)
                 torch.testing.assert_close(actual_grads[1].reshape(-1), ref_grad[conv_slice],
                                            rtol=1e-12, atol=1e-14)
+
+    def test_o_bias_adds_before_proj_without_changing_inner_weights_and_tanh_bounds(self):
+        torch.manual_seed(55)
+        x = torch.randn(2, 9, 8, dtype=torch.double)
+        base = TTT(8, 2, qkv_bias=True).double()
+
+        for b_max in (None, 1.3):
+            with self.subTest(b_max=b_max):
+                wrapped = QKBiasTTT(deepcopy(base), target="o", b_max=b_max)
+                with torch.no_grad():
+                    torch.testing.assert_close(wrapped(x, 3, 3), base(x, 3, 3), rtol=0, atol=0)
+                    wrapped.b_swiglu.uniform_(-0.9, 0.9)
+                    wrapped.b_conv.uniform_(-0.9, 0.9)
+
+                actual_out = wrapped(x, 3, 3)
+                eff_sw = b_max * wrapped.b_swiglu.tanh() if b_max is not None else wrapped.b_swiglu
+                eff_cv = b_max * wrapped.b_conv.tanh() if b_max is not None else wrapped.b_conv
+                delta_o = torch.cat([eff_sw.reshape(-1), eff_cv.reshape(-1)])
+                # Adding delta_o before self.proj equals base_out + delta_o @ W_proj^T (no inner-weight effect).
+                expected_out = base(x, 3, 3) + (delta_o @ base.proj.weight.T).reshape(1, 1, -1)
+                torch.testing.assert_close(actual_out, expected_out, rtol=1e-12, atol=1e-14)
+
+                actual_grads = torch.autograd.grad(actual_out.square().sum(),
+                                                   (wrapped.b_swiglu, wrapped.b_conv))
+                expected_grads = torch.autograd.grad(expected_out.square().sum(),
+                                                     (wrapped.b_swiglu, wrapped.b_conv))
+                for ag, eg in zip(actual_grads, expected_grads):
+                    torch.testing.assert_close(ag, eg, rtol=1e-12, atol=1e-14)
+                    self.assertGreater(ag.abs().max().item(), 0)
+
+        # Verify bounded q/k tanh matches shifting qkv.bias by b_max * tanh(phi).
+        c, d = 8, 4
+        for target, (sw_slice, cv_slice) in (
+            ("q", (slice(0, c), slice(3 * c, 3 * c + d))),
+            ("k", (slice(c, 2 * c), slice(3 * c + d, 3 * c + 2 * d))),
+        ):
+            wrapped = QKBiasTTT(deepcopy(base), target=target, b_max=1.2)
+            with torch.no_grad():
+                wrapped.b_swiglu.uniform_(-1.1, 1.1)
+                wrapped.b_conv.uniform_(-1.1, 1.1)
+                ref = deepcopy(base)
+                ref.qkv.bias[sw_slice].add_(1.2 * wrapped.b_swiglu.tanh().reshape(-1))
+                ref.qkv.bias[cv_slice].add_(1.2 * wrapped.b_conv.tanh().reshape(-1))
+            torch.testing.assert_close(wrapped(x, 3, 3), ref(x, 3, 3), rtol=1e-12, atol=1e-14)
 
 
 class QKBiasMethodTests(unittest.TestCase):
@@ -133,7 +177,7 @@ class QKBiasMethodTests(unittest.TestCase):
 
     def test_small_model_parameter_count_and_shapes_match_inner_bias(self):
         inner = build_method(build_model("small"), self.config("inner_bias"))
-        for name in ("q_bias", "k_bias"):
+        for name in ("q_bias", "k_bias", "o_bias", "q_bias_tanh", "k_bias_tanh", "o_bias_tanh"):
             with self.subTest(name=name):
                 model = build_model("small")
                 method = build_method(model, self.config(name))
@@ -142,6 +186,51 @@ class QKBiasMethodTests(unittest.TestCase):
                 shapes = {n: tuple(p.shape) for n, p in model.named_parameters() if p.requires_grad}
                 inner_shapes = {n: tuple(p.shape) for n, p in inner.model.named_parameters() if p.requires_grad}
                 self.assertEqual(shapes, inner_shapes)
+
+    def test_o_bias_and_bounded_qko_methods_updates_reset_and_b_max_check(self):
+        expected = self.model(self.images).detach()
+        specs = (
+            ("o_bias", OBias, "o", None),
+            ("q_bias_tanh", QBiasTanh, "q", 1.0),
+            ("k_bias_tanh", KBiasTanh, "k", 1.0),
+            ("o_bias_tanh", OBiasTanh, "o", 1.0),
+        )
+        for name, cls, target, expected_b_max in specs:
+            with self.subTest(name=name):
+                full_cfg = load_config([ROOT / f"configs/{name}.yaml"])
+                cfg = deepcopy(full_cfg["method"])
+                cfg["optimizer"]["lr"] = 0.1
+                method = build_method(deepcopy(self.model), cfg)
+                self.assertIs(type(method), cls)
+                for block in method.model.blocks:
+                    self.assertEqual(block.attn.target, target)
+                    self.assertEqual(block.attn.b_max, expected_b_max)
+                with torch.no_grad():
+                    torch.testing.assert_close(method.model(self.images), expected, rtol=0, atol=0)
+
+                logits, metrics = method.step(self.images)
+                torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+                self.assertIn("marginal_entropy", metrics)
+                self.assertTrue(any(p.count_nonzero() for p in method.model.parameters() if p.requires_grad))
+
+                state = deepcopy(method.state_dict())
+                copy = build_method(deepcopy(self.model), deepcopy(cfg))
+                copy.load_state_dict(deepcopy(state))
+                l1, _ = method.step(self.images * 2)
+                l2, _ = copy.step(self.images * 2)
+                torch.testing.assert_close(l1, l2, rtol=0, atol=0)
+                copy.reset()
+                self.assertTrue(all(p.count_nonzero() == 0 for p in copy.model.parameters() if p.requires_grad))
+
+                if expected_b_max is not None:
+                    other_full = load_config([ROOT / f"configs/{name}.yaml"], ["method.b_max=2.0"])
+                    self.assertNotEqual(resume_config(full_cfg), resume_config(other_full))
+                    with self.assertRaisesRegex(ValueError, "b_max differs"):
+                        build_method(deepcopy(self.model), other_full["method"]).load_state_dict(deepcopy(state))
+                    bad_cfg = deepcopy(cfg)
+                    bad_cfg["b_max"] = 0.0
+                    with self.assertRaises(ValueError):
+                        build_method(deepcopy(self.model), bad_cfg)
 
 
 if __name__ == "__main__":

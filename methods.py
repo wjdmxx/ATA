@@ -602,8 +602,9 @@ class InnerBiasTanhTent(InnerBiasTanh):
 
 
 class _QKBias(InfoMax):
-    """InfoMax on per-channel additive bias after q or k projection."""
+    """InfoMax on per-channel additive bias on q, k, or pre-proj output o."""
     target = None
+    require_b_max = False
 
     def __init__(self, model, config):
         layers = config["layers"]
@@ -618,8 +619,12 @@ class _QKBias(InfoMax):
         if not all(type(value) is bool for value in branches.values()) or not any(branches.values()):
             raise ValueError("Enable at least one branch with true/false")
 
+        b_max = config.get("b_max") if self.require_b_max else None
+        if self.require_b_max and (b_max is None or not 0 < b_max < float("inf")):
+            raise ValueError("method.b_max must be finite and positive")
+
         for i in layers:
-            model.blocks[i].attn = QKBiasTTT(model.blocks[i].attn, self.target, **branches)
+            model.blocks[i].attn = QKBiasTTT(model.blocks[i].attn, self.target, **branches, b_max=b_max)
 
         Source.__init__(self, model, config)
         parameters = []
@@ -639,6 +644,8 @@ class _QKBias(InfoMax):
             "branches": deepcopy(self.config["branches"]),
             "layers": deepcopy(self.config["layers"]),
         }
+        if self.require_b_max:
+            state["b_max"] = self.config["b_max"]
         return state
 
     def load_state_dict(self, state):
@@ -649,6 +656,8 @@ class _QKBias(InfoMax):
         }
         if state["qk_bias_options"] != options:
             raise ValueError("Resume QK-bias settings differ from the saved experiment")
+        if self.require_b_max and state.get("b_max") != self.config["b_max"]:
+            raise ValueError("Resume b_max differs from the saved experiment")
         super().load_state_dict(state)
 
 
@@ -660,6 +669,29 @@ class QBias(_QKBias):
 class KBias(_QKBias):
     """Per-channel additive bias after k projection."""
     target = "k"
+
+
+class OBias(_QKBias):
+    """Per-channel additive bias on pre-proj TTT output o."""
+    target = "o"
+
+
+class QBiasTanh(_QKBias):
+    """Bounded per-channel additive bias after q projection: b = b_max * tanh(phi)."""
+    target = "q"
+    require_b_max = True
+
+
+class KBiasTanh(_QKBias):
+    """Bounded per-channel additive bias after k projection: b = b_max * tanh(phi)."""
+    target = "k"
+    require_b_max = True
+
+
+class OBiasTanh(_QKBias):
+    """Bounded per-channel additive bias on pre-proj TTT output o: c = b_max * tanh(phi)."""
+    target = "o"
+    require_b_max = True
 
 
 class LambdaDeYO(_LambdaObjective):
@@ -760,7 +792,8 @@ METHODS.update(lambda_centered=LambdaCentered, lambda_centered_tent=LambdaCenter
 METHODS.update(lambda_bias=LambdaBias, lambda_bias_tent=LambdaBiasTent)
 METHODS.update(inner_bias=InnerBias, inner_bias_tent=InnerBiasTent,
                inner_bias_tanh=InnerBiasTanh, inner_bias_tanh_tent=InnerBiasTanhTent)
-METHODS.update(q_bias=QBias, k_bias=KBias)
+METHODS.update(q_bias=QBias, k_bias=KBias, o_bias=OBias,
+               q_bias_tanh=QBiasTanh, k_bias_tanh=KBiasTanh, o_bias_tanh=OBiasTanh)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)
 METHODS.update(tent_no_norm1=TentNoNorm1, tent_no_norm2=TentNoNorm2)
