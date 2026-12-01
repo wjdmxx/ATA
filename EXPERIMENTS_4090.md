@@ -9,7 +9,7 @@
 - **状态标记**：`done`（已完成）、`running`（运行中）、`partial`（中断/部分完成，注明原因）。`done` 以完整的 `summary.json` 和实际评测图片数为准；队列包装进程失败与实验结果完整性分别核查。
 - **未列说明**：数据协议默认 ImageNet-C severity 5、每域 50K、batch size 64、FP32、SGD（momentum=0.9, wd=0）、task 重置、`before_update`；ImageNet-C 不 Resize，clean 使用 Resize(256, bicubic)。Source 不做外层更新。
 - **数值口径**：Top-1 单位为 %；正式评测先取每个 seed 的 15 域均值，再对表内 seeds 求均值（clean 为单次准确率）。验证表对每个超参先平均该行列出的 seeds，再在已完整完成的候选中取最优；`分数@lr` 表示该验证分数及学习率，不据正式测试分数选超参。
-- **核查日期**：2026-12-01。已覆盖本机所有 21 个实验顶层目录；210 次完整实验（含 7 次 smoke 和 1 次旧预处理参考），另有 6 个无完整摘要的启动中断目录、1 次只完成 3/4 域的 DeYO。本索引没有仍在运行的实验。
+- **核查日期**：2026-12-01。已覆盖本机所有 22 个实验顶层目录；213 次完整实验（含 7 次 smoke 和 1 次旧预处理参考），另有 6 个无完整摘要的启动中断目录、1 次只完成 3/4 域的 DeYO。本索引没有仍在运行的实验。
 
 ---
 
@@ -40,6 +40,7 @@
 | 2026-12-01 | ViTTT-S | `inner_bias` | 0,1,2 | `lr=0.1`（InfoMax，仅一阶偏置 `b`，5,376 标量） | 57.71 | done | `overnight_qkv_and_bias_small_20261201/q_g0_test_a/runs` |
 | 2026-12-01 | ViTTT-S | `lambda_bias` | 0,1,2 | `lr=0.3, b_lr=0.1`（InfoMax，θ+b 分开学习率） | 56.95 | done | `overnight_qkv_and_bias_small_20261201/q_g0_test_b/runs`、`q_g1_test_a/runs` |
 | 2026-12-01 | ViTTT-S | `lambda_bias` | 0,1,2 | `lr=1, b_lr=0.1`（InfoMax，θ+b 分开学习率） | 53.66 | done | `overnight_qkv_and_bias_small_20261201/q_g1_test_b/runs` |
+| 2026-12-01 | ViTTT-S | `inner_bias_tanh` | 0,1,2 | `b_max=1.0, lr=0.1`（InfoMax，有界一阶偏置 `b`，5,376 标量；std=0.02） | 58.65 | done | `test_inner_bias_tanh_bmax1_small_test50k_20261201`（`q_g0/runs` + `q_g1/runs`） |
 
 以上 11-24 网格的正式部分共 36 runs，同批验证部分见下表；11-28 的 Lambda 组合与 Tent 消融分别完成 6 runs，均未使用 GPU holder。`lambda` 的外层目标是 InfoMax；`lambda_tent` / `lambda_deyo` 仅更新 θ。
 
