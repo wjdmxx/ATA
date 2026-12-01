@@ -596,6 +596,11 @@ class InnerBiasTanh(_LambdaObjective):
         super().load_state_dict(state)
 
 
+class InnerBiasTanhTent(InnerBiasTanh):
+    """Tent's entropy objective on bounded per-channel inner bias b = b_max * tanh(phi)."""
+    loss = Tent.loss
+
+
 class _QKBias(InfoMax):
     """InfoMax on per-channel additive bias after q or k projection."""
     target = None
@@ -753,7 +758,8 @@ METHODS = {"source": Source, "tent": Tent, "infomax": InfoMax, "lambda": Lambda,
 METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=LambdaEATA)
 METHODS.update(lambda_centered=LambdaCentered, lambda_centered_tent=LambdaCenteredTent)
 METHODS.update(lambda_bias=LambdaBias, lambda_bias_tent=LambdaBiasTent)
-METHODS.update(inner_bias=InnerBias, inner_bias_tent=InnerBiasTent, inner_bias_tanh=InnerBiasTanh)
+METHODS.update(inner_bias=InnerBias, inner_bias_tent=InnerBiasTent,
+               inner_bias_tanh=InnerBiasTanh, inner_bias_tanh_tent=InnerBiasTanhTent)
 METHODS.update(q_bias=QBias, k_bias=KBias)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
 METHODS.update(w0=W0, w0_first6=W0First6, w0_last6=W0Last6)

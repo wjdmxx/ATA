@@ -9,7 +9,8 @@ from torch.nn import functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from methods import InnerBias, InnerBiasTanh, InnerBiasTent, LambdaBias, LambdaBiasTent, Tent, build_method
+from methods import (InnerBias, InnerBiasTanh, InnerBiasTanhTent, InnerBiasTent,
+                     LambdaBias, LambdaBiasTent, Tent, build_method)
 from models import build_model
 from models.lambda_ttt import LambdaTTT
 from models.ttt_block import TTT
@@ -421,6 +422,21 @@ class LambdaBiasMethodTests(unittest.TestCase):
         model = build_model("small")
         self.assertEqual(sum(p.numel() for p in build_method(model, self.config("inner_bias_tanh")).model.parameters()
                              if p.requires_grad), 5376)
+
+        self.assertIs(InnerBiasTanhTent.loss, Tent.loss)
+        self.assertIs(InnerBiasTanhTent.step, Tent.step)
+        tent_full = load_config([ROOT / "configs/inner_bias_tanh_tent.yaml"])
+        tent_method = build_method(deepcopy(self.model), tent_full["method"])
+        self.assertIs(type(tent_method), InnerBiasTanhTent)
+        logits, metrics = tent_method.step(self.images)
+        torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+        self.assertNotIn("marginal_entropy", metrics)
+        self.assertEqual(metrics["loss"], metrics["entropy"])
+        tent_other = load_config([ROOT / "configs/inner_bias_tanh_tent.yaml"], ["method.b_max=2.0"])
+        self.assertNotEqual(resume_config(tent_full), resume_config(tent_other))
+        with self.assertRaisesRegex(ValueError, "b_max differs"):
+            build_method(deepcopy(self.model), tent_other["method"]).load_state_dict(
+                deepcopy(tent_method.state_dict()))
 
 
 if __name__ == "__main__":

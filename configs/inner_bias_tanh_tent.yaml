@@ -1,0 +1,10 @@
+method:
+  name: inner_bias_tanh_tent
+  parameters: bias              # Only bounded inner bias b = b_max * tanh(phi); lambda=0
+  b_max: 1.0
+  branches:
+    swiglu: true
+    conv: true
+  layers: all
+run:
+  name: inner_bias_tanh_tent_tiny

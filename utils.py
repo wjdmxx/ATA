@@ -243,7 +243,7 @@ def resume_config(config):
         result["method"].pop("b_lr", None)
     else:
         result["method"].setdefault("b_lr", None)
-    if result["method"]["name"] != "inner_bias_tanh":
+    if result["method"]["name"] not in ("inner_bias_tanh", "inner_bias_tanh_tent"):
         result["method"].pop("b_max", None)
     else:
         result["method"].setdefault("b_max", None)
