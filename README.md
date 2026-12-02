@@ -295,6 +295,40 @@ python run.py --config configs/val_50k.yaml configs/lambda_tent.yaml \
   run.name=lambda_tent_small --dry-run
 ```
 
+### LambdaCentered / LambdaCenteredTent：token 中心化内层二次项
+
+新增 `lambda_centered`（配置 `configs/lambda_centered.yaml`，外层 InfoMax）与 `lambda_centered_tent`（配置 `configs/lambda_centered_tent.yaml`，外层 Tent 预测熵）。两者通过 `LambdaTTT(..., centered=True)` 将内层二次正则替换为沿 token 维去均值后的平方：
+
+$$\ell_\lambda = \frac{\text{scale}}{N}\sum_t\Big(-\langle\hat v_t, v_t\rangle + \frac{1}{2}\sum_j \lambda_j(\hat v_{t,j} - \bar{\hat v}_j)^2\Big), \qquad \bar{\hat v}_j = \frac{1}{N}\sum_t \hat v_{t,j}$$
+
+其中 SwiGLU 沿 token 维 `N` 求均值、3×3 卷积分支沿空间维 `H×W` 求均值，对应闭式导数为 `(lambda * (v_hat - mean_t(v_hat)) - v) / N * scale`（均值项的链式偏导恒为 0）。两者仅更新 θ（ViTTT-S 默认 5,376 个标量），冻结全部原参数和 LN，θ=0 时与 Source 完全一致；沿用 Lambda 的层/分支开关、重置及 checkpoint 设置校验。原有 `lambda`、`lambda_tent` 及其他方法保持不变。
+
+```bash
+# Small / extra 4 域 50K；换用 lambda_centered_tent.yaml 即切换为 Tent 外层目标。
+python run.py --config configs/val_50k.yaml configs/lambda_centered.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  run.name=lambda_centered_small --dry-run
+```
+
+### LambdaBias / LambdaBiasTent：内层一阶偏置 + 二次曲率
+
+新增 `lambda_bias`（配置 `configs/lambda_bias.yaml`，外层 InfoMax）与 `lambda_bias_tent`（配置 `configs/lambda_bias_tent.yaml`，外层 Tent 预测熵）。两者通过 `LambdaTTT(..., use_bias=True)` 在原有二次项基础上加入逐通道可学习一阶偏置 $b_j$（初始为 0，形状与 $\theta$ 相同）：
+
+$$\ell_{\lambda,b} = \frac{\text{scale}}{N}\sum_t\sum_j\Big(-\hat v_{t,j}(v_{t,j} + b_j) + \frac{1}{2}\lambda_j\hat v_{t,j}^2\Big)$$
+
+对应闭式导数为 `(lambda * v_hat - v - b) / N * scale`。两者仅更新 $\theta$ 和 $b$（ViTTT-S 默认全层双路共 10,752 个标量），冻结全部原参数和 LN，$\theta=0, b=0$ 时与 Source 完全一致；沿用 Lambda 的层/分支开关、重置及 checkpoint 设置校验。原有方法保持不变。
+
+```bash
+# Small / extra 4 域 50K；换用 lambda_bias_tent.yaml 即切换为 Tent 外层目标。
+python run.py --config configs/val_50k.yaml configs/lambda_bias.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  run.name=lambda_bias_small --dry-run
+```
+
+同时提供纯一阶偏置消融 `inner_bias`（`configs/inner_bias.yaml`，外层 InfoMax）与 `inner_bias_tent`（`configs/inner_bias_tent.yaml`，外层 Tent）：固定 $\lambda=0$ 不注册 $\theta$，仅优化逐通道 $b_j$（导数为 `(-v - b) / N * scale`，ViTTT-S 共 5,376 个标量，与纯 `lambda` 参数量一致），用于拆解二阶曲率 $\lambda$ 与一阶偏置 $b$ 的各自贡献。另提供有界版本 `inner_bias_tanh`（`configs/inner_bias_tanh.yaml`，外层 InfoMax）与 `inner_bias_tanh_tent`（`configs/inner_bias_tanh_tent.yaml`，外层 Tent），通过 `b = b_max * tanh(phi)`（默认 `method.b_max=1.0`）限制单通道偏置幅值以防止长流浅层漂移。`lambda_bias` / `lambda_bias_tent` 也支持可选的 `method.b_lr`（默认 `null` 与 $\theta$ 共用 `method.optimizer.lr`；设为正数时分为 $\theta$ 与 $b$ 两组独立学习率）。
+
+为对照 `q` / `k` / `v` / `o` 四个偏置位置，另提供无界版 `q_bias` / `k_bias` / `o_bias`（`configs/{q,k,o}_bias.yaml`）与有界版 `q_bias_tanh` / `k_bias_tanh` / `o_bias_tanh`（`configs/{q,k,o}_bias_tanh.yaml`，默认 `method.b_max=1.0`）：外层 InfoMax，通过 `QKBiasTTT` 在 `q` 投影后、`k` 投影后或内层读出后 `self.proj` 之前对 SwiGLU 与卷积两路逐通道加可学习偏置（初始 0、形状与 `inner_bias` 一致，ViTTT-S 共 5,376 个标量），原始内层 TTT 规则及其他参数冻结。
+
 ## LambdaW0：同时适应 loss 与快权重初值
 
 `configs/lambda_w0.yaml` 的方法名是 `lambda_w0`。外层目标仍为 InfoMax，同时更新 θ 和选中 TTT 分支的快权重初值 W0：SwiGLU 为原模型的 `w1/w2`，卷积为 `w3`。W0 从官方预训练权重开始，θ 从 0 开始；QKV、投影、MLP、全部 LN 和分类头冻结。内层更新仍使用原来的步长和归一化。
@@ -342,6 +376,16 @@ python run.py --config configs/val_50k.yaml configs/lambda_w0_first6.yaml \
 
 ```bash
 python run.py --config configs/val_50k.yaml configs/lambda_w0_last6.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  method.optimizer.lr=0.1 method.w0_lr=0.001 --dry-run
+```
+
+### InnerBiasTanhW0First6：有界内层偏置 + 前六层 W0
+
+新增 `configs/inner_bias_tanh_w0_first6.yaml`，方法名为 `inner_bias_tanh_w0_first6`。与 `lambda_w0_first6` 对称：外层使用 InfoMax，在 `method.layers`（默认全部 12 层）上适应有界内层 $v$-bias（`b = b_max * tanh(phi)`，默认 `method.b_max=1.0`，固定 $\lambda=0$），并同时将快权重初值 W0（SwiGLU 的 `w1/w2`、卷积的 `w3`）适应限制在 blocks.0～5 的对应开启分支；其余原始参数及全部 LN 冻结。`method.optimizer.lr` 控制 `b`，`method.w0_lr` 独立控制 W0（起点 `0.001`）。每次任务重置恢复 `b=0`、预训练 W0 和两组动量；checkpoint 额外校验 `b_max` 与层/分支设置。
+
+```bash
+python run.py --config configs/val_50k.yaml configs/inner_bias_tanh_w0_first6.yaml \
   --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
   method.optimizer.lr=0.1 method.w0_lr=0.001 --dry-run
 ```

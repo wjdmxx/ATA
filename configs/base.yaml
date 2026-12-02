@@ -38,6 +38,8 @@ method:
     conv: true
   layers: all                  # Lambda: all actual blocks, or zero-based indices, e.g. [0, 1, 11]
   w0_lr: 0.00001               # lambda_w0 only; optimizer.lr controls theta
+  b_lr: null                   # lambda_bias(_tent) only; null shares optimizer.lr with theta
+  b_max: null                  # inner_bias_tanh: b = b_max * tanh(phi); null = unbounded b
   eata:
     e_margin: 0.4              # coefficient of ln(number of classes)
     d_margin: 0.05

@@ -241,6 +241,16 @@ def resume_config(config):
             result["method"].pop(key, None)
     if result["method"]["name"] != "eta":
         result["method"].pop("eta_max", None)
+    if result["method"]["name"] not in ("lambda_bias", "lambda_bias_tent"):
+        result["method"].pop("b_lr", None)
+    else:
+        result["method"].setdefault("b_lr", None)
+    if result["method"]["name"] not in ("inner_bias_tanh", "inner_bias_tanh_tent",
+                                        "inner_bias_tanh_w0_first6",
+                                        "q_bias_tanh", "k_bias_tanh", "o_bias_tanh"):
+        result["method"].pop("b_max", None)
+    else:
+        result["method"].setdefault("b_max", None)
 
     # Checkpoints saved before clean ImageNet support were ImageNet-C runs.
     result["data"].setdefault("name", "imagenet_c")

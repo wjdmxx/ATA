@@ -1,0 +1,9 @@
+method:
+  name: inner_bias_tent
+  parameters: bias
+  branches:
+    swiglu: true
+    conv: true
+  layers: all
+run:
+  name: inner_bias_tent_tiny

@@ -1,0 +1,10 @@
+method:
+  name: inner_bias
+  parameters: bias              # Only inner bias b (lambda=0); original weights and all LayerNorms frozen
+  branches:
+    swiglu: true
+    conv: true
+  layers: all                    # Or zero-based block indices, e.g. [0, 1, 11]
+  diversity_weight: 1.0          # Outer InfoMax: mean entropy - entropy of mean prediction
+run:
+  name: inner_bias_tiny
