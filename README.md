@@ -366,6 +366,16 @@ python run.py --config configs/val_50k.yaml configs/lambda_w0_last6.yaml \
   method.optimizer.lr=0.1 method.w0_lr=0.001 --dry-run
 ```
 
+### InnerBiasTanhW0First6：有界内层偏置 + 前六层 W0
+
+新增 `configs/inner_bias_tanh_w0_first6.yaml`，方法名为 `inner_bias_tanh_w0_first6`。与 `lambda_w0_first6` 对称：外层使用 InfoMax，在 `method.layers`（默认全部 12 层）上适应有界内层 $v$-bias（`b = b_max * tanh(phi)`，默认 `method.b_max=1.0`，固定 $\lambda=0$），并同时将快权重初值 W0（SwiGLU 的 `w1/w2`、卷积的 `w3`）适应限制在 blocks.0～5 的对应开启分支；其余原始参数及全部 LN 冻结。`method.optimizer.lr` 控制 `b`，`method.w0_lr` 独立控制 W0（起点 `0.001`）。每次任务重置恢复 `b=0`、预训练 W0 和两组动量；checkpoint 额外校验 `b_max` 与层/分支设置。
+
+```bash
+python run.py --config configs/val_50k.yaml configs/inner_bias_tanh_w0_first6.yaml \
+  --set model.name=small model.checkpoint=weights/pretrained/vittt_small.pth \
+  method.optimizer.lr=0.1 method.w0_lr=0.001 --dry-run
+```
+
 ## W0：仅适应快权重初值（不含 Lambda）
 
 新增 `w0`、`w0_first6`、`w0_last6` 三个方法及对应配置 `configs/w0.yaml`、`configs/w0_first6.yaml`、`configs/w0_last6.yaml`。外层目标仍为 InfoMax，保持原始 TTT 内层计算（不引入 θ / `LambdaTTT`），仅更新选中 block 与分支的快权重初值（SwiGLU 的 `w1/w2`、卷积的 `w3`），其余原始权重与全部 LN 冻结：

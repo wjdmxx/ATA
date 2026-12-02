@@ -1,0 +1,14 @@
+method:
+  name: inner_bias_tanh_w0_first6
+  parameters: bias_w0
+  b_max: 1.0
+  branches:
+    swiglu: true
+    conv: true
+  layers: all                    # Bounded inner bias scope; W0 is restricted to blocks 0..5.
+  diversity_weight: 1.0          # Outer InfoMax: mean entropy - entropy of mean prediction
+  optimizer:
+    lr: 0.1
+  w0_lr: 0.001
+run:
+  name: inner_bias_tanh_w0_first6_tiny

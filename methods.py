@@ -601,6 +601,32 @@ class InnerBiasTanhTent(InnerBiasTanh):
     loss = Tent.loss
 
 
+class InnerBiasTanhW0First6(InnerBiasTanh):
+    """InfoMax on full-depth bounded inner bias b and blocks 0..5 fast-weight initializers."""
+    def __init__(self, model, config):
+        super().__init__(model, config)
+        w0_lr = config["w0_lr"]
+        if not 0 < w0_lr < float("inf"):
+            raise ValueError("method.w0_lr must be finite and positive")
+        parameters = []
+        for idx, block in enumerate(model.blocks[:6]):
+            module = block.attn
+            if not isinstance(module, LambdaTTT):
+                continue
+            weights = []
+            if module.b_swiglu is not None:
+                weights.extend([("w1", module.w1), ("w2", module.w2)])
+            if module.b_conv is not None:
+                weights.append(("w3", module.w3))
+            for key, parameter in weights:
+                parameter.requires_grad_(True)
+                parameters.append(parameter)
+                self.parameter_names.append(f"blocks.{idx}.attn.{key}")
+        if parameters:
+            self.optimizer.add_param_group({"params": parameters, "lr": w0_lr})
+        self.initial_optimizer = deepcopy(self.optimizer.state_dict())
+
+
 class _QKBias(InfoMax):
     """InfoMax on per-channel additive bias on q, k, or pre-proj output o."""
     target = None
@@ -791,7 +817,8 @@ METHODS.update(lambda_tent=LambdaTent, lambda_deyo=LambdaDeYO, lambda_eata=Lambd
 METHODS.update(lambda_centered=LambdaCentered, lambda_centered_tent=LambdaCenteredTent)
 METHODS.update(lambda_bias=LambdaBias, lambda_bias_tent=LambdaBiasTent)
 METHODS.update(inner_bias=InnerBias, inner_bias_tent=InnerBiasTent,
-               inner_bias_tanh=InnerBiasTanh, inner_bias_tanh_tent=InnerBiasTanhTent)
+               inner_bias_tanh=InnerBiasTanh, inner_bias_tanh_tent=InnerBiasTanhTent,
+               inner_bias_tanh_w0_first6=InnerBiasTanhW0First6)
 METHODS.update(q_bias=QBias, k_bias=KBias, o_bias=OBias,
                q_bias_tanh=QBiasTanh, k_bias_tanh=KBiasTanh, o_bias_tanh=OBiasTanh)
 METHODS.update(lambda_w0_first6=LambdaW0First6, lambda_w0_last6=LambdaW0Last6)
