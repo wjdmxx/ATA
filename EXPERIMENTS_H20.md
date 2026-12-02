@@ -32,6 +32,11 @@
 | 2026-11-29 | ViTTT-S | `w0_first6` | 0,1,2 | `lr=1e-3` | 58.47 | done | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
 | 2026-11-29 | ViTTT-B | `w0` | 0,1,2 | `lr=3e-3` | 62.46 | done | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
 | 2026-11-29 | ViTTT-B | `w0_first6` | 0,1,2 | `lr=3e-3` | 61.04 | done | `w0_all_first6_test_50k_seeds012_3gpu_20261129-115830` |
+| 2026-11-30 | ViTTT-S | `eta` | 0,1,2 | `lr=0.3`（`1+tanh(theta)`，GPUs 6,7；s1/s2 contrast 崩溃） | 54.16 | done | `eta_and_lambda_test_50k_2gpu_20261130-020800` |
+| 2026-11-30 | ViTTT-B | `eta` | 0,1,2 | `lr=0.3`（`1+tanh(theta)`，GPUs 6,7） | 60.20 | done | `eta_and_lambda_test_50k_2gpu_20261130-020800` |
+| 2026-11-30 | ViTTT-S | `lambda` | 0 | `lr=0.3`（补录 `learned_params` 分布） | 57.20 | done | `eta_and_lambda_test_50k_2gpu_20261130-020800` |
+| 2026-11-30 | ViTTT-B | `lambda` | 0 | `lr=1.0`（补录 `learned_params` 分布） | 61.48 | done | `eta_and_lambda_test_50k_2gpu_20261130-020800` |
+| 2026-11-30 | ViTTT-S | `lambda_tent` | 0 | `lr=0.01`（补录 `learned_params` 分布，GPU 6；fog 崩溃至 1.48） | 45.15 | done | `lambda_tent_dist_test50k_20261130-133100` |
 
 ---
 
@@ -46,6 +51,7 @@
 | 2026-11-29 | ViTTT-S | `lambda_eata` | `lr ∈ {0.01,0.03,0.1}`, `alpha ∈ {0.3,1,3,10}`（含单域 2000 探针） | 59.70@`(0.03,0.3)` / 59.61@`(0.03,1)`（`0.3~3` 平坦） | done | `lambda_eata_fisher_probe_val50k_20261129-024335`、`lambda_eata_fisher_refine_val50k_20261129-025922`、`lambda_eata_fisher_probe_20261129-023541` |
 | 2026-11-29 | ViTTT-B | `lambda_eata` | `lr ∈ [0.01..1.0]` × `alpha ∈ [0,0.1,0.3,1,3,10]`（30 runs） | 63.83@`(0.03,0.1)` / 63.73@`(0.03,1)`（`0~10` 平坦） | done | `overnight_lambda_eata_and_w0_3gpu_20261129-034937/runs/stage2_vittt_b_lambda_eata_val50k` |
 | 2026-11-29 | ViTTT-S/B | `w0`, `w0_first6`, `w0_last6` | `lr ∈ [1e-4..3e-2]`（6 点 × 6 组 = 36 runs） | S: w0 60.48@1e-3 / first6 60.68@1e-3 / last6 56.71@3e-3；B: 64.87@3e-3 / 62.73@3e-3 / 58.33@1e-2 | done | `overnight_lambda_eata_and_w0_3gpu_20261129-034937/runs/stage3_w0_val50k` |
+| 2026-11-30 | ViTTT-S/B | `eta` | `lr ∈ [3e-3..3.0]`（7 点 × 2 模型 = 14 runs，`1+tanh(theta)`，GPUs 6,7） | S: 58.53@0.1 / 58.53@0.3；B: 62.91@0.3 | done | `eta_val_50k_seed0_2gpu_20261130-001230` |
 
 *(注：`sweep_baselines_val_50k_seed0_20261124-222202` 为早期中止队列，已被同日 `7gpu_20261124-222833` 完整取代。)*
 
